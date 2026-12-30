@@ -1,0 +1,6 @@
+id=soft_keymaster
+name=Soft Keymaster (pure software fallback)
+version=1.0
+versionCode=1
+author=Kana Wesley Yamada
+description=Forces android.hardware.keymaster@3.0-impl to use built-in pure software keymaster instead of broken Knox/MDFPP TEE keymaster.
