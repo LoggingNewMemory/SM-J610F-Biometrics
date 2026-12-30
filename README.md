@@ -1,8 +1,8 @@
 # SM-J610F-Biometrics
 
-Lock-screen credential fix for the Samsung Galaxy J6+ (`SM-J610F`) on Android 10 when the Knox fuse is blown / the bootloader is unlocked.
+Lock-screen credential and fingerprint fix for the Samsung Galaxy J6+ (`SM-J610F`) on Android 10 when the Knox fuse is blown / the bootloader is unlocked.
 
-On a Knox-tripped device, Samsung's MDFPP Keymaster and Gatekeeper HALs can fail, leaving the phone unable to save a PIN, password, or pattern. This project replaces those broken paths with Android's built-in software implementations using KernelSU/Magisk modules.
+On a Knox-tripped device, Samsung's MDFPP Keymaster and Gatekeeper paths can fail, leaving the phone unable to save a lock credential and making fingerprint enrollment fail during hardware-auth-token verification. This project replaces the broken Keymaster path with Android's built-in software implementation and patches the fingerprint HAL libraries to bypass the broken HAT verification path.
 
 Author: **Kana Wesley Yamada**
 
@@ -15,6 +15,8 @@ Author: **Kana Wesley Yamada**
 - Bootloader: unlocked, Knox fuse blown
 
 ## What was broken
+
+### Lock screen credential
 
 Setting a lock credential failed inside `SyntheticPasswordCrypto` with:
 
@@ -32,38 +34,56 @@ keymaster2_mdfpp: exit upgrade_key function, returned 0
 keymaster_worker: begin : error in result
 ```
 
-Because the MDFPP Keymaster path was failing, the synthetic-password blob could not be encrypted/decrypted, so `locksettings set-pin` appeared to succeed but the credential was never persisted. The MDFPP Gatekeeper HAL was also unusable.
+Because the MDFPP Keymaster path was failing, the synthetic-password blob could not be encrypted/decrypted, so `locksettings set-pin` appeared to succeed but the credential was never persisted.
 
-## Modules
+### Fingerprint enrollment
 
-Install both module directories into `/data/adb/modules/` and reboot:
+Fingerprint enrollment failed with:
 
-- `modules/soft_keymaster/`
-  - Bind-mounts a patched `android.hardware.keymaster@3.0-impl.so` over the stock vendor library.
-  - Patches the Keymaster implementation so the `default` instance takes the built-in pure-software Keymaster path (`libpuresoftkeymasterdevice.so`) instead of loading Samsung's MDFPP/TrustZone implementation.
-  - Restarts `vendor.keymaster-3-0` and `keystore` during `post-fs-data`, because Keymaster starts in `early_hal` before module scripts run.
-- `modules/soft_gatekeeper_aosp/`
-  - Bind-mounts a patched `gatekeeperd` that skips `IGatekeeper::getService()` and uses AOSP's built-in software Gatekeeper fallback.
-  - Remounts the bind mount with `suid` (`mount -o remount,bind,suid`) so SELinux allows init's domain transition to `gatekeeperd` even though the file comes from `/data` (mounted `nosuid`).
-  - Stops the broken `vendor.gatekeeper-1-0` HAL service.
+```text
+BAuth_Hat_OP fail rv : 28
+return value from qsapp is wrong : 28
+```
+
+The fingerprint TrustZone TA rejected the hardware-auth-token HMAC from the Knox-tripped device. QSEE still enforces TA signatures, so the signed `dualfp.b02` image cannot be patched. The fix instead patches the normal-world HAL libraries:
+
+- `libbauthserver.so`: forces `send_hat_hmackey()` to fetch and install the HAT key from TEE Keymaster via `BAuth_GetK_From_KM()`.
+- `libbauthtzcommon.so`: makes `BAuth_Hat_OP()` return success, bypassing the failing TA check in the HAL.
+
+The stock TEE Gatekeeper is left intact and must remain enabled.
+
+## Module
+
+Install the single module directory `modules/biometrics_fix_sm_j610f/` into `/data/adb/modules/` and reboot.
+
+Module metadata:
+
+- Name: **Biometrics Fix SM-J610F**
+- ID: `biometrics_fix_sm_j610f`
+- Author: **Kana Wesley Yamada**
+- Description: `Fix Biometrics on SM-J610F. Please see GitHub for infos and how to`
+
+What it does in `post-fs-data.sh`:
+
+- Bind-mounts the patched `android.hardware.keymaster@3.0-impl.so` over `/vendor/lib/hw/android.hardware.keymaster@3.0-impl.so` so the `default` Keymaster instance uses the built-in pure-software Keymaster path instead of Samsung's MDFPP/TrustZone implementation.
+- Bind-mounts the patched `libbauthserver.so` and `libbauthtzcommon.so` over the stock files in `/vendor/lib/`.
+- Restarts `vendor.keymaster-3-0` and `keystore` during `post-fs-data`, because Keymaster starts in `early_hal` before module scripts run.
+- Leaves the stock TEE `vendor.gatekeeper-1-0` and `gatekeeperd` running.
 
 ### Manual installation
 
 With root via KernelSU/Magisk:
 
 ```sh
-adb push modules/soft_keymaster /data/local/tmp/
-adb push modules/soft_gatekeeper_aosp /data/local/tmp/
+adb push modules/biometrics_fix_sm_j610f /data/local/tmp/
 
 adb shell su -c '
-  rm -rf /data/adb/modules/soft_keymaster /data/adb/modules/soft_gatekeeper_aosp
-  cp -r /data/local/tmp/soft_keymaster /data/adb/modules/soft_keymaster
-  cp -r /data/local/tmp/soft_gatekeeper_aosp /data/adb/modules/soft_gatekeeper_aosp
-  chown -R root:root /data/adb/modules/soft_keymaster /data/adb/modules/soft_gatekeeper_aosp
-  chmod 755 /data/adb/modules/soft_keymaster/post-fs-data.sh
-  chmod 755 /data/adb/modules/soft_gatekeeper_aosp/post-fs-data.sh
-  chmod 755 /data/adb/modules/soft_gatekeeper_aosp/gatekeeperd
-  chmod 644 /data/adb/modules/soft_keymaster/android.hardware.keymaster@3.0-impl.so
+  rm -rf /data/adb/modules/biometrics_fix_sm_j610f
+  cp -r /data/local/tmp/biometrics_fix_sm_j610f /data/adb/modules/biometrics_fix_sm_j610f
+  chown -R root:root /data/adb/modules/biometrics_fix_sm_j610f
+  chmod 755 /data/adb/modules/biometrics_fix_sm_j610f/post-fs-data.sh
+  chmod 644 /data/adb/modules/biometrics_fix_sm_j610f/module.prop
+  chmod 644 /data/adb/modules/biometrics_fix_sm_j610f/*.so
 '
 ```
 
@@ -74,14 +94,11 @@ Then reboot.
 After reboot:
 
 ```sh
-adb shell su -c 'locksettings set-pin --user 0 1234'
-adb shell su -c 'locksettings verify --old 1234'
-adb shell su -c 'locksettings set-password --old 1234 --user 0 testpass'
-adb shell su -c 'locksettings verify --old testpass'
-adb shell su -c 'locksettings clear --old testpass --user 0'
+adb shell su -c 'mount | grep -E "keymaster@3.0-impl|libbauthserver|libbauthtzcommon"'
+adb shell su -c 'dumpsys fingerprint | head -40'
 ```
 
-You can also set the credential normally in **Settings → Lock screen → Screen lock type**.
+You can set/change the credential normally in **Settings → Lock screen → Screen lock type**, and enroll fingerprints in **Settings → Biometrics and security → Fingerprints**.
 
 If a stale synthetic-password state remains from earlier failed attempts, clear the old `sp-handle` row / `/data/system_de/0/spblob/*` / `*synthetic_password_*` keystore files before setting a fresh credential.
 
@@ -90,14 +107,15 @@ If a stale synthetic-password state remains from earlier failed attempts, clear 
 The patched binaries can be rebuilt from the stock files of the matching firmware. See `patches/`:
 
 - `patches/patch_keymaster.py` — patches `android.hardware.keymaster@3.0-impl.so` (offset `0x115c`, `0xfffff77f` → `0xfffff7d3`).
-- `patches/patch_gatekeeperd.py` — patches `gatekeeperd` (offset `26908`, `07 f0 28 e8` → `00 21 01 60`).
+- `patches/patch_libbauthserver.py` — patches `libbauthserver.so` (offset `0x3833e`, `c0 b1` → `00 bf`).
+- `patches/patch_libbauthtzcommon.py` — patches `libbauthtzcommon.so` (offset `0x4188`, `2d e9 f0 4f` → `00 20 70 47`).
 
 The scripts verify the SHA-256 of the stock input before patching.
 
 ## Notes
 
-- These modules are specific to the SM-J610F Android 10 vendor/system binaries listed above. Other models/builds may use different offsets.
-- The modules bind-mount files from `/data/adb/modules`; do not disable or remove the modules while relying on the lock credential.
+- This module is specific to the SM-J610F Android 10 vendor/system binaries listed above. Other models/builds may use different offsets.
+- The module bind-mounts files from `/data/adb/modules`; do not disable or remove it while relying on the lock credential or enrolled fingerprints.
 - Stock Samsung binaries remain the property of Samsung; this repository only provides the patches, module scripts, and build documentation.
 
 ## Support

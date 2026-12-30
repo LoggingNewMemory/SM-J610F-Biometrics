@@ -1,6 +1,0 @@
-id=soft_gatekeeper_aosp
-name=Soft Gatekeeper (AOSP Fallback)
-version=1.0
-versionCode=1
-author=Kana Wesley Yamada
-description=Disables broken Knox-tripped Samsung MDFPP Gatekeeper HAL so gatekeeperd uses built-in AOSP SoftGateKeeper.
