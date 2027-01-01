@@ -64,6 +64,8 @@ impl KanaTeeApi {
             "keymaster.decrypt_raw" => self.keymaster_decrypt_raw(request),
             "keymaster.import" => self.keymaster_import(request),
             "keymaster.delete_all" => self.keymaster_delete_all(request),
+            "keymaster.password_hwkey_encrypt" => self.keymaster_password_hwkey_encrypt(request),
+            "keymaster.password_hwkey_decrypt" => self.keymaster_password_hwkey_decrypt(request),
             _ => Err(KanaError::Unsupported("unknown op")),
         }
     }
@@ -191,6 +193,34 @@ impl KanaTeeApi {
     fn keymaster_delete_all(&self, _request: &Value) -> Result<Value, KanaError> {
         self.keymaster.delete_all_keys()?;
         Ok(json!({}))
+    }
+
+    fn keymaster_password_hwkey_encrypt(&self, request: &Value) -> Result<Value, KanaError> {
+        let password = hex::decode(required_str(request, "password_hex")?)?;
+        let salt = hex::decode(required_str(request, "salt_hex")?)?;
+        let nonce = hex::decode(required_str(request, "nonce_hex")?)?;
+        let aad = hex::decode(required_str(request, "aad_hex")?)?;
+        let plaintext = hex::decode(required_str(request, "plaintext_hex")?)?;
+        let (ciphertext, tag) = self
+            .keymaster
+            .password_hwkey_encrypt(&password, &salt, &nonce, &aad, &plaintext)?;
+        Ok(json!({
+            "ciphertext_hex": hex::encode(&ciphertext),
+            "tag_hex": hex::encode(&tag),
+        }))
+    }
+
+    fn keymaster_password_hwkey_decrypt(&self, request: &Value) -> Result<Value, KanaError> {
+        let password = hex::decode(required_str(request, "password_hex")?)?;
+        let salt = hex::decode(required_str(request, "salt_hex")?)?;
+        let nonce = hex::decode(required_str(request, "nonce_hex")?)?;
+        let aad = hex::decode(required_str(request, "aad_hex")?)?;
+        let ciphertext = hex::decode(required_str(request, "ciphertext_hex")?)?;
+        let tag = hex::decode(required_str(request, "tag_hex")?)?;
+        let plaintext = self
+            .keymaster
+            .password_hwkey_decrypt(&password, &salt, &nonce, &aad, &ciphertext, &tag)?;
+        Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
     }
 }
 

@@ -26,11 +26,11 @@ while [ ! -S "$SOCKET" ] && [ "$i" -lt 50 ]; do
 done
 
 if [ -S "$SOCKET" ]; then
-    # Reload the HIDL Gatekeeper service so it dlopens our HAL, then let
-    # gatekeeperd reconnect to the new IGatekeeper instance.
-    setprop ctl.restart vendor.gatekeeper-1-0 2>/dev/null || true
-    sleep 1
-    setprop ctl.restart gatekeeperd 2>/dev/null || true
+    # Let the PIN module hook reload the Gatekeeper HAL once the backend is up.
+    PIN_HOOK="$MODDIR/pin-service.sh"
+    if [ -x "$PIN_HOOK" ]; then
+        "$PIN_HOOK"
+    fi
 
     # Standalone KanaTEE Keymaster 3.0 HIDL service. Stop the stock service so
     # our process can own android.hardware.keymaster@3.0::IKeymasterDevice/default.

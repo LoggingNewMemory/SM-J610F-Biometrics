@@ -16,9 +16,13 @@ TEMPLATE_DIR="$ROOT/TemplateModule"
 MODULES_DIR="$ROOT/modules"
 KANA_MODULE_SRC="$ROOT/KanaTEE/dist/kanatee-module"
 KANA_MODULE_DST="$MODULES_DIR/kanatee"
+PIN_DIR="$ROOT/PIN"
 
 echo "=== Building KanaTEE module ==="
 "$ROOT/KanaTEE/scripts/package-module.sh"
+
+echo "=== Building PIN implementation ==="
+"$PIN_DIR/scripts/build-android.sh"
 
 echo "=== Assembling $MODULES_DIR ==="
 rm -rf "$MODULES_DIR"
@@ -32,12 +36,23 @@ done
 
 cp -a "$KANA_MODULE_SRC" "$KANA_MODULE_DST"
 
+# Overlay the PIN-owned Gatekeeper HAL, Android hooks, and SELinux rules into
+# the single KanaTEE module.
+cp "$PIN_DIR/dist/libgatekeeper_kana.so" "$KANA_MODULE_DST/libgatekeeper_kana.so"
+cp "$PIN_DIR/android/post-fs-data.sh" "$KANA_MODULE_DST/post-fs-data.sh"
+cp "$PIN_DIR/android/pin-service.sh" "$KANA_MODULE_DST/pin-service.sh"
+{
+    printf '\n'
+    cat "$PIN_DIR/android/sepolicy.rule"
+} >> "$KANA_MODULE_DST/sepolicy.rule"
+
 # Normalize permissions for every assembled module.
 for module_dir in "$MODULES_DIR"/*; do
     [ -d "$module_dir" ] || continue
     [ -f "$module_dir/module.prop" ] || continue
     chmod 0755 "$module_dir/post-fs-data.sh" 2>/dev/null || true
     chmod 0755 "$module_dir/service.sh" 2>/dev/null || true
+    chmod 0755 "$module_dir/pin-service.sh" 2>/dev/null || true
     chmod 0755 "$module_dir/kanateed" 2>/dev/null || true
     chmod 0755 "$module_dir/vendor.kanatee.hardware.keymaster@3.0-service" 2>/dev/null || true
     chmod 0644 "$module_dir"/*.so 2>/dev/null || true
@@ -88,6 +103,7 @@ for module_dir in "$MODULES_DIR"/*; do
         chown -R root:root /data/adb/modules/$module_id
         chmod 0755 /data/adb/modules/$module_id/post-fs-data.sh 2>/dev/null || true
         chmod 0755 /data/adb/modules/$module_id/service.sh 2>/dev/null || true
+        chmod 0755 /data/adb/modules/$module_id/pin-service.sh 2>/dev/null || true
         for f in /data/adb/modules/$module_id/kanateed \
                  /data/adb/modules/$module_id/vendor.kanatee.hardware.keymaster@3.0-service; do
             [ -f \"\$f\" ] && chmod 0755 \"\$f\"

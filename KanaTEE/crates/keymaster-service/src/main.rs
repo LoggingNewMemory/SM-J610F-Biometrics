@@ -18,6 +18,10 @@ use std::ptr;
 
 const HARDWARE_MODULE_TAG: u32 = 0x4857_4d54;
 const DEFAULT_MODULE_PATHS: &[&str] = &["/vendor/lib/libkeymaster_kana.so", "libkeymaster_kana.so"];
+const DEFAULT_SAMSUNG_WRAPPER_PATHS: &[&str] = &[
+    "libskeymaster3device.so",
+    "/vendor/lib/libskeymaster3device.so",
+];
 const DEFAULT_AOSP_WRAPPER_PATHS: &[&str] = &[
     "libkeymaster3device.so",
     "/vendor/lib/libkeymaster3device.so",
@@ -31,6 +35,8 @@ const DEFAULT_INTERFACE_PATHS: &[&str] = &[
 
 const CREATE_KEYMASTER_SYMBOL: &[u8] =
     b"_ZN9keymaster2ng21CreateKeymasterDeviceEP17keymaster2_device\0";
+const CREATE_SKEYMASTER_SYMBOL: &[u8] =
+    b"_ZN10skeymaster2ng22CreateSKeymasterDeviceEP17keymaster2_device\0";
 const CONFIGURE_RPC_SYMBOL: &[u8] = b"_ZN7android8hardware22configureRpcThreadpoolEjb\0";
 const JOIN_RPC_SYMBOL: &[u8] = b"_ZN7android8hardware17joinRpcThreadpoolEv\0";
 const REGISTER_AS_SERVICE_SYMBOL: &[u8] =
@@ -145,6 +151,22 @@ unsafe fn resolve<T: Copy>(handle: *mut c_void, name: &[u8]) -> Result<T, String
     Ok(std::mem::transmute_copy(&symbol))
 }
 
+fn create_aosp_keymaster_device(legacy_device: *mut c_void) -> Result<*mut c_void, String> {
+    let (wrapper_handle, wrapper_path) = dlopen_any(DEFAULT_AOSP_WRAPPER_PATHS)
+        .map_err(|err| format!("failed to load libkeymaster3device.so: {err}"))?;
+    let create: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+        unsafe { resolve(wrapper_handle, CREATE_KEYMASTER_SYMBOL) }
+            .map_err(|err| format!("CreateKeymasterDevice unavailable: {err}"))?;
+    let hidl_device = unsafe { create(legacy_device) };
+    if hidl_device.is_null() {
+        return Err("keymaster2ng::CreateKeymasterDevice returned null".into());
+    }
+    log(&format!(
+        "wrapped legacy keymaster2 device with {wrapper_path}"
+    ));
+    Ok(hidl_device)
+}
+
 fn run() -> Result<(), String> {
     let instance = env::var("KANATEE_KEYMASTER_INSTANCE").unwrap_or_else(|_| "default".to_string());
     let instance_cstr = StdString::new(&instance)?;
@@ -196,18 +218,38 @@ fn run() -> Result<(), String> {
         return Err(format!("keymaster module open failed: {rc}"));
     }
 
-    let (wrapper_handle, wrapper_path) = dlopen_any(DEFAULT_AOSP_WRAPPER_PATHS)
-        .map_err(|err| format!("failed to load libkeymaster3device.so: {err}"))?;
-    let create: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
-        unsafe { resolve(wrapper_handle, CREATE_KEYMASTER_SYMBOL) }
-            .map_err(|err| format!("CreateKeymasterDevice unavailable: {err}"))?;
-    let hidl_device = unsafe { create(legacy_device) };
-    if hidl_device.is_null() {
-        return Err("keymaster2ng::CreateKeymasterDevice returned null".into());
-    }
-    log(&format!(
-        "wrapped legacy keymaster2 device with {wrapper_path}"
-    ));
+    // Prefer Samsung's SKeymaster3Device wrapper: it routes the vendor
+    // encrypt_password_hwkey_v2 begin purpose (0x65/0x66) to our legacy HAL
+    // module's reserved vendor hook, while normal Keymaster requests still go
+    // through AOSP keymaster2ng to KanaTEE.
+    let hidl_device = if let Ok((wrapper_handle, wrapper_path)) =
+        dlopen_any(DEFAULT_SAMSUNG_WRAPPER_PATHS)
+    {
+        match unsafe { resolve::<unsafe extern "C" fn(*mut c_void) -> *mut c_void>(
+            wrapper_handle,
+            CREATE_SKEYMASTER_SYMBOL,
+        ) } {
+            Ok(create) => {
+                let device = unsafe { create(legacy_device) };
+                if device.is_null() {
+                    return Err("skeymaster2ng::CreateSKeymasterDevice returned null".into());
+                }
+                log(&format!(
+                    "wrapped legacy keymaster2 device with {wrapper_path} (Samsung vendor operations)"
+                ));
+                device
+            }
+            Err(err) => {
+                log(&format!(
+                    "Samsung wrapper {wrapper_path} unavailable ({err}); falling back to AOSP keymaster2ng"
+                ));
+                create_aosp_keymaster_device(legacy_device)?
+            }
+        }
+    } else {
+        log("Samsung libskeymaster3device.so unavailable; using AOSP keymaster2ng");
+        create_aosp_keymaster_device(legacy_device)?
+    };
 
     let (hidl_handle, _) = dlopen_any(DEFAULT_HIDL_BASE_PATHS)
         .map_err(|err| format!("failed to load libhidlbase.so: {err}"))?;

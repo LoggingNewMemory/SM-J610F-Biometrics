@@ -8,12 +8,17 @@ use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::crypto::{CryptoProvider, AES_GCM_NONCE_LEN};
+use crate::crypto::{CryptoProvider, AES256_KEY_LEN, AES_GCM_NONCE_LEN};
 use crate::error::{KanaError, Result};
 use crate::sealing::{ensure_private_dir, SealedBlob, Sealer};
 
 pub type KeyId = [u8; 16];
 pub const KEY_MATERIAL_LEN: usize = 32;
+
+/// Stable, non-deletable Keymaster key slot backing Samsung's
+/// `encrypt_password_hwkey_v2` vendor operation. It wraps the Keystore master
+/// key blob under a key derived from this hardware key and the user password.
+const PASSWORD_HWKEY_ID: KeyId = *b"KanaPwHwKeyV1\0\0\0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAlgorithm {
@@ -110,6 +115,33 @@ pub trait KeymasterService: Send + Sync {
 
     /// Removes every stored key (Keymaster deleteAllKeys).
     fn delete_all_keys(&self) -> Result<()>;
+
+    /// Samsung `encrypt_password_hwkey_v2` encrypt mode. Derives a wrapping key
+    /// from the persistent password-HW key and the user password, then seals
+    /// `plaintext` with AES-256-GCM. Returns `(ciphertext, tag)`.
+    fn password_hwkey_encrypt(
+        &self,
+        _password: &[u8],
+        _salt: &[u8],
+        _nonce: &[u8],
+        _aad: &[u8],
+        _plaintext: &[u8],
+    ) -> Result<(Vec<u8>, [u8; 16])> {
+        Err(KanaError::Unsupported("password HW key encryption"))
+    }
+
+    /// Samsung `encrypt_password_hwkey_v2` decrypt mode.
+    fn password_hwkey_decrypt(
+        &self,
+        _password: &[u8],
+        _salt: &[u8],
+        _nonce: &[u8],
+        _aad: &[u8],
+        _ciphertext: &[u8],
+        _tag: &[u8],
+    ) -> Result<Vec<u8>> {
+        Err(KanaError::Unsupported("password HW key decryption"))
+    }
 }
 
 struct KeyRecord {
@@ -230,6 +262,55 @@ impl SoftwareKeymaster {
             ));
         }
         Ok(record)
+    }
+}
+
+impl SoftwareKeymaster {
+    fn password_hwkey_material(&self) -> Result<Zeroizing<Vec<u8>>> {
+        match self.load(&PASSWORD_HWKEY_ID) {
+            Ok(record) => Ok(record.material),
+            Err(KanaError::NotFound) => {
+                if self.key_path(&PASSWORD_HWKEY_ID).exists() {
+                    return self.load(&PASSWORD_HWKEY_ID).map(|record| record.material);
+                }
+                let mut material = Zeroizing::new(vec![0u8; KEY_MATERIAL_LEN]);
+                self.crypto.fill_random(&mut material)?;
+                let record = KeyRecord {
+                    params: KeyParams {
+                        algorithm: KeyAlgorithm::Aes256Gcm,
+                        purposes: vec![KeyPurpose::Encrypt, KeyPurpose::Decrypt],
+                    },
+                    material,
+                };
+                self.save(&PASSWORD_HWKEY_ID, &record)?;
+                self.load(&PASSWORD_HWKEY_ID).map(|record| record.material)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn password_wrapping_key(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+    ) -> Result<Zeroizing<[u8; AES256_KEY_LEN]>> {
+        let hardware = self.password_hwkey_material()?;
+        let mut info = Vec::with_capacity(32 + password.len());
+        info.extend_from_slice(b"kana.samsung.pwhwkey.v1\0");
+        info.extend_from_slice(password);
+        let mut key = Zeroizing::new([0u8; AES256_KEY_LEN]);
+        self.crypto
+            .hkdf_sha256(Some(salt), &hardware, &info, &mut key[..])?;
+        Ok(key)
+    }
+
+    fn password_nonce(nonce: &[u8]) -> Result<[u8; AES_GCM_NONCE_LEN]> {
+        if nonce.len() < AES_GCM_NONCE_LEN {
+            return Err(KanaError::InvalidInput("password HW key nonce too short"));
+        }
+        let mut out = [0u8; AES_GCM_NONCE_LEN];
+        out.copy_from_slice(&nonce[..AES_GCM_NONCE_LEN]);
+        Ok(out)
     }
 }
 
@@ -382,9 +463,13 @@ impl KeymasterService for SoftwareKeymaster {
     }
 
     fn delete_all_keys(&self) -> Result<()> {
+        let protected = self.key_path(&PASSWORD_HWKEY_ID);
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
+            if path == protected {
+                continue;
+            }
             if path.is_file() {
                 match fs::remove_file(&path) {
                     Ok(()) => {}
@@ -394,6 +479,49 @@ impl KeymasterService for SoftwareKeymaster {
             }
         }
         Ok(())
+    }
+
+    fn password_hwkey_encrypt(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        nonce: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<(Vec<u8>, [u8; 16])> {
+        let key = self.password_wrapping_key(password, salt)?;
+        let nonce = Self::password_nonce(nonce)?;
+        let sealed = self
+            .crypto
+            .aes256_gcm_seal(&key, &nonce, aad, plaintext)?;
+        if sealed.len() < 16 {
+            return Err(KanaError::Crypto("sealed output too short".into()));
+        }
+        let tag_offset = sealed.len() - 16;
+        let tag: [u8; 16] = sealed[tag_offset..]
+            .try_into()
+            .map_err(|_| KanaError::Crypto("invalid GCM tag length".into()))?;
+        Ok((sealed[..tag_offset].to_vec(), tag))
+    }
+
+    fn password_hwkey_decrypt(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        nonce: &[u8],
+        aad: &[u8],
+        ciphertext: &[u8],
+        tag: &[u8],
+    ) -> Result<Vec<u8>> {
+        if tag.len() != 16 {
+            return Err(KanaError::InvalidInput("invalid GCM tag length"));
+        }
+        let key = self.password_wrapping_key(password, salt)?;
+        let nonce = Self::password_nonce(nonce)?;
+        let mut sealed = Vec::with_capacity(ciphertext.len() + tag.len());
+        sealed.extend_from_slice(ciphertext);
+        sealed.extend_from_slice(tag);
+        self.crypto.aes256_gcm_open(&key, &nonce, aad, &sealed)
     }
 }
 
@@ -477,6 +605,42 @@ mod tests {
             km.encrypt_with_nonce(&imported, &nonce, b"", b"x"),
             Err(KanaError::NotFound)
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn password_hwkey_roundtrip_survives_delete_all() {
+        let dir = std::env::temp_dir().join(format!("kana-tee-pwhw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let km = keymaster(dir.clone());
+
+        let password = b"1234";
+        let salt = [7u8; 16];
+        let nonce = [9u8; 12];
+        let aad = [11u8; 16];
+        let plaintext = b"masterkey-blob-bytes";
+        let (ciphertext, tag) = km
+            .password_hwkey_encrypt(password, &salt, &nonce, &aad, plaintext)
+            .unwrap();
+        assert_eq!(ciphertext.len(), plaintext.len());
+        assert_eq!(
+            km.password_hwkey_decrypt(password, &salt, &nonce, &aad, &ciphertext, &tag)
+                .unwrap(),
+            plaintext
+        );
+        assert!(km
+            .password_hwkey_decrypt(b"0000", &salt, &nonce, &aad, &ciphertext, &tag)
+            .is_err());
+
+        // Standard deleteAllKeys must not destroy the wrapping key underlying
+        // Samsung's password HW key path.
+        km.delete_all_keys().unwrap();
+        assert_eq!(
+            km.password_hwkey_decrypt(password, &salt, &nonce, &aad, &ciphertext, &tag)
+                .unwrap(),
+            plaintext
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -627,6 +627,108 @@ impl KeymasterContext {
         Ok(metadata)
     }
 
+    pub fn password_hwkey(
+        &self,
+        mode: c_int,
+        password: &[u8],
+        salt: &[u8],
+        data: &[u8],
+        iv: &[u8],
+        aad: &[u8],
+        out: &mut [u8],
+        tag: &mut [u8],
+        out_tag: &mut [u8],
+    ) -> c_int {
+        if out.len() != data.len() || tag.len() != 16 || out_tag.len() != 16 {
+            return KM_ERROR_INVALID_ARGUMENT;
+        }
+        let salt = if salt.len() >= 16 { &salt[..16] } else { salt };
+        let iv = if iv.len() >= 12 { &iv[..12] } else { iv };
+        let aad = if aad.len() >= 16 { &aad[..16] } else { aad };
+        let request = match mode {
+            1 => json!({
+                "op": "keymaster.password_hwkey_encrypt",
+                "password_hex": hex_encode(password),
+                "salt_hex": hex_encode(salt),
+                "nonce_hex": hex_encode(iv),
+                "aad_hex": hex_encode(aad),
+                "plaintext_hex": hex_encode(data),
+            }),
+            0 => json!({
+                "op": "keymaster.password_hwkey_decrypt",
+                "password_hex": hex_encode(password),
+                "salt_hex": hex_encode(salt),
+                "nonce_hex": hex_encode(iv),
+                "aad_hex": hex_encode(aad),
+                "ciphertext_hex": hex_encode(data),
+                "tag_hex": hex_encode(&tag[..16]),
+            }),
+            _ => return KM_ERROR_UNIMPLEMENTED,
+        };
+        let response = match self.request(&request) {
+            Ok(response) => response,
+            Err(err) => {
+                return match err {
+                    ClientError::Service(msg)
+                        if mode == 0
+                            && (msg.contains("crypto error")
+                                || msg.contains("authentication")
+                                || msg.contains("decrypt")) =>
+                    {
+                        KM_ERROR_VERIFICATION_FAILED
+                    }
+                    ClientError::Service(msg) if msg.contains("invalid input") => {
+                        KM_ERROR_INVALID_ARGUMENT
+                    }
+                    ClientError::Service(msg) if msg.contains("not found") => {
+                        KM_ERROR_INVALID_KEY_BLOB
+                    }
+                    ClientError::Service(msg) if msg.contains("unsupported") => {
+                        KM_ERROR_UNIMPLEMENTED
+                    }
+                    _ => KM_ERROR_UNKNOWN_ERROR,
+                };
+            }
+        };
+        if mode == 1 {
+            let Some(ciphertext) = response
+                .get("ciphertext_hex")
+                .and_then(Value::as_str)
+                .and_then(|text| hex_decode(text).ok())
+            else {
+                return KM_ERROR_UNKNOWN_ERROR;
+            };
+            let Some(tag_bytes) = response
+                .get("tag_hex")
+                .and_then(Value::as_str)
+                .and_then(|text| hex_decode(text).ok())
+            else {
+                return KM_ERROR_UNKNOWN_ERROR;
+            };
+            if ciphertext.len() != data.len() || tag_bytes.len() != 16 {
+                return KM_ERROR_UNKNOWN_ERROR;
+            }
+            out.copy_from_slice(&ciphertext);
+            tag.copy_from_slice(&tag_bytes);
+            out_tag.fill(0);
+            KM_ERROR_OK
+        } else {
+            let Some(plaintext) = response
+                .get("plaintext_hex")
+                .and_then(Value::as_str)
+                .and_then(|text| hex_decode(text).ok())
+            else {
+                return KM_ERROR_UNKNOWN_ERROR;
+            };
+            if plaintext.len() != data.len() {
+                return KM_ERROR_VERIFICATION_FAILED;
+            }
+            out.copy_from_slice(&plaintext);
+            out_tag.fill(0);
+            KM_ERROR_OK
+        }
+    }
+
     fn request(&self, request: &Value) -> Result<Value, ClientError> {
         self.client.request(request)
     }

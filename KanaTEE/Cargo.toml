@@ -2,7 +2,6 @@
 members = [
     "crates/kana-tee-core",
     "crates/kana-tee-client",
-    "crates/gatekeeper-hal",
     "crates/keymaster-hal",
     "crates/keymaster-service",
     "crates/kanateed",

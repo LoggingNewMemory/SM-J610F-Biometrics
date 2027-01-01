@@ -1,9 +1,12 @@
-//! Legacy Android Gatekeeper HAL (`gatekeeper.<name>.so`) backed by `kanateed`.
+//! PIN/Pattern/Password Android Gatekeeper HAL (`gatekeeper.<name>.so`)
+//! backed by KanaTEE's `kanateed`.
 //!
-//! Android's `android.hardware.gatekeeper@1.0-service` loads this module through
-//! `hw_get_module("gatekeeper", ...)` and forwards `IGatekeeper` calls here. The
-//! exported symbols and struct layouts mirror AOSP `hardware/gatekeeper.h` for
-//! the 32-bit ARM ABI used by the SM-J610F.
+//! Android converts PIN, pattern, and password credentials into credential
+//! bytes before calling Gatekeeper, so this single HAL serves all three lock
+//! screen types. `android.hardware.gatekeeper@1.0-service` loads this module
+//! through `hw_get_module("gatekeeper", ...)` and forwards `IGatekeeper` calls
+//! here. The exported symbols and struct layouts mirror AOSP
+//! `hardware/gatekeeper.h` for the 32-bit ARM ABI used by the SM-J610F.
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -102,7 +105,7 @@ unsafe impl Sync for HwModuleMethods {}
 unsafe impl Sync for HwModule {}
 
 static ID: &[u8] = b"gatekeeper\0";
-static NAME: &[u8] = b"KanaTEE Gatekeeper HAL\0";
+static NAME: &[u8] = b"PIN Gatekeeper HAL (KanaTEE)\0";
 static AUTHOR: &[u8] = b"Kana Wesley Yamada\0";
 
 #[no_mangle]

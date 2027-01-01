@@ -29,8 +29,6 @@ KanaTEE/
 │   │       ├── error.rs        KanaError
 │   │       └── hex.rs          hex codec
 │   ├── kana-tee-client/        newline-JSON Unix-socket client
-│   ├── gatekeeper-hal/         cdylib: legacy Android Gatekeeper HAL
-│   │                           (exports HMI, forwards to kanateed)
 │   ├── keymaster-hal/          cdylib: legacy Keymaster 2 HAL module
 │   │                           (libkeymaster_kana.so, backed by kanateed)
 │   ├── keymaster-service/      standalone HIDL 3.0 service binary
@@ -38,13 +36,17 @@ KanaTEE/
 │   └── kanateed/               daemon binary: composition root + Unix socket
 ├── android/
 │   ├── kanatee.rc, kanatee.te  init + SELinux draft
-│   └── module/                 Magisk/KernelSU module (bind-mounts HAL, starts daemon)
+│   └── module/                 Magisk/KernelSU module core (starts daemon/Keymaster)
 ├── scripts/
 │   ├── build-android.sh        armv7-linux-androideabi build (NDK clang)
 │   ├── package-module.sh       build + assemble dist/kanatee-module
 │   └── enable-kernel-afalg.sh  enable CONFIG_CRYPTO_USER_API_* in VaniCho
 └── docs/KNOX-analysis.md       Ghidra findings + device evidence
 ```
+
+The Android-facing PIN/Pattern/Password Gatekeeper HAL and its module hooks
+live in the sibling `../PIN/` workspace.
+
 
 ## Component wiring
 
@@ -65,11 +67,13 @@ KernelCrypto / SoftwareCrypto  ──implements──▶ CryptoProvider
         │                                                               ▲
         └──────────────────────────────────────────────────────────┐    │
                                                                    ▼    │
-                        android.hardware.gatekeeper@1.0-service ── libgatekeeper_kana.so
-                                                                    (HMI → kanateed)
+android.hardware.gatekeeper@1.0-service ── ../PIN/libgatekeeper_kana.so
+                                           (HMI → kanateed)
 
 vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so (Keymaster 2 HAL)
-                                                └─ keymaster2ng::CreateKeymasterDevice
+                                                └─ skeymaster2ng::CreateSKeymasterDevice
+                                                   ├─ normal Keymaster ops → AOSP keymaster2ng
+                                                   └─ Samsung password-HW-key ops → HAL vendor hook
                                                    └─ registerAsService("default")
 ```
 
@@ -84,7 +88,8 @@ vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so
 - **Keymaster**: AES-256-GCM and HMAC-SHA256 keys with purpose checks,
   individual files sealed under an HKDF-derived key, atomic writes (0600).
   JSON ops cover random-nonce encrypt/decrypt, raw GCM encrypt/decrypt with a
-  caller nonce, HMAC sign/verify, import, delete and delete-all.
+  caller nonce, HMAC sign/verify, import, delete and delete-all, plus Samsung
+  `encrypt_password_hwkey_v2` wrap/unwrap operations for the Keystore master key.
 - **Keymaster HAL**: `libkeymaster_kana.so` implements the legacy
   `keymaster2_device_t` ABI (`configure`, `generate_key`,
   `get_key_characteristics`, `import_key`, `upgrade_key`, `delete_key`,
@@ -93,32 +98,40 @@ vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so
 - **Keymaster HIDL service**: **`vendor.kanatee.hardware.keymaster@3.0-service`**
   (init name `vendor.kanatee.keymaster-3-0`) is a standalone Rust binary that
   loads `libkeymaster_kana.so`, wraps it with the platform's
-  `keymaster2ng::CreateKeymasterDevice`, and registers
+  `skeymaster2ng::CreateSKeymasterDevice` (falling back to
+  `keymaster2ng::CreateKeymasterDevice`), and registers
   `android.hardware.keymaster@3.0::IKeymasterDevice/default` without patching
-  the stock `android.hardware.keymaster@3.0-impl.so`.
+  the stock `android.hardware.keymaster@3.0-impl.so`. The HAL module exposes the
+  `Keymaster MDFPP` vendor hook used by Samsung Keystore's
+  `encrypt_password_hwkey_v2` master-key wrapping.
 - **Client library**: `KanaTeeClient` speaks the newline-delimited JSON protocol
   over the Unix socket (timeouts, hex helpers, service-error mapping).
-- **Gatekeeper HAL**: `libgatekeeper_kana.so` exports the 32-bit AOSP `HMI`
-  module and `gatekeeper_device_t` methods (`enroll`, `verify`, `delete_user`,
-  `delete_all_users`), allocates outputs with `malloc` for framework `free()`.
+- **PIN Gatekeeper HAL**: owned by the sibling `../PIN/` workspace; its
+  `libgatekeeper_kana.so` exports the 32-bit AOSP `HMI` module and
+  `gatekeeper_device_t` methods (`enroll`, `verify`, `delete_user`,
+  `delete_all_users`) and forwards credential operations to `kanateed`.
 - **Daemon**: `kanateed` serves JSON over a 0600 (Android: 0660 root:system)
   Unix socket, supports `--state-dir`, `--socket`, `--selftest`, `--version`.
-- **Packaging**: `scripts/package-module.sh` produces `dist/kanatee-module/`
-  with `post-fs-data.sh` (bind-mount HAL over `gatekeeper.mdfpp.so`) and
-  `service.sh` (start daemon, restart gatekeeper service).
+- **Packaging**: `scripts/package-module.sh` produces the KanaTEE core module
+  in `dist/kanatee-module/`; the root `Build.sh` overlays PIN's Gatekeeper HAL,
+  `post-fs-data.sh`, `pin-service.sh`, and SELinux rules into the single
+  flashable `kanatee` module.
 
 ## Build & test
 
 ```sh
 cd /home/yamada/CODE/OprekJ6/SM-J610F-Biometrics/KanaTEE
-cargo test --workspace                 # 14 tests (11 core, 2 client, 1 HAL)
+cargo test --workspace                 # 16 tests (12 core, 2 client, 2 HAL)
+(cd ../PIN && cargo test --workspace)   # PIN Gatekeeper HAL ABI test
 cargo run -p kanateed -- --selftest    # end-to-end enroll/verify + key roundtrip
-./scripts/build-android.sh             # armv7 binaries + libgatekeeper_kana.so
-./scripts/package-module.sh            # dist/kanatee-module/
+./scripts/build-android.sh             # armv7 daemon + Keymaster binaries
+./scripts/package-module.sh            # KanaTEE core module tree in dist/
+../PIN/scripts/build-android.sh        # PIN Gatekeeper HAL
+# root ../Build.sh assembles the flashable kanatee module from both
 ```
 
-Verified on the SM-J610F (Android 10): `kanateed --selftest` passes and a
-native harness calling the Gatekeeper HAL over `dlopen` completes
+Verified on the SM-J610F (Android 10): `kanateed --selftest` passes and the
+PIN workspace's Gatekeeper HAL harness over `dlopen` completes
 enroll → verify(correct) → verify(wrong rejected) → delete → close.
 
 ## Daemon protocol (JSON lines)
@@ -139,6 +152,8 @@ enroll → verify(correct) → verify(wrong rejected) → delete → close.
 {"op":"keymaster.import","algorithm":"aes256gcm","purposes":["encrypt","decrypt"],"key_hex":"..."}
 {"op":"keymaster.delete","key_id":"..."}
 {"op":"keymaster.delete_all"}
+{"op":"keymaster.password_hwkey_encrypt","password_hex":"...","salt_hex":"...","nonce_hex":"...","aad_hex":"...","plaintext_hex":"..."}
+{"op":"keymaster.password_hwkey_decrypt","password_hex":"...","salt_hex":"...","nonce_hex":"...","aad_hex":"...","ciphertext_hex":"...","tag_hex":"..."}
 ```
 
 Every response is `{"ok":true,...}` or `{"ok":false,"error":"..."}`.
@@ -156,16 +171,23 @@ Every response is `{"ok":true,...}` or `{"ok":false,"error":"..."}`.
 Verified on the SM-J610F (Android 10) with a temporary `kanateed` state dir:
 
 - Standalone service loaded `libkeymaster_kana.so`, wrapped it with
-  `libkeymaster3device.so`, registered `IKeymasterDevice/kana_test`, and was
+  `libskeymaster3device.so`, registered `IKeymasterDevice/kana_test`, and was
   visible in `lshal`.
 - An on-device C probe drove the legacy Keymaster 2 HAL through configure →
   AES-256-GCM generate → begin/update/finish encrypt → begin/finish decrypt →
   delete-all → close successfully against `kanateed`.
 
-The live `vendor.keymaster-3-0` service was left untouched during validation.
-The module's `service.sh` now contains the draft handoff that stops the stock
-service, starts the KanaTEE service, and restarts `keystore`; install it only
-after verifying SELinux rules with `dmesg | grep avc`.
+The module's `service.sh` stops the stock `vendor.keymaster-3-0` service,
+starts the KanaTEE service, and restarts `keystore`.
+
+Verified lock-screen and Keystore flow on device with the KanaTEE modules
+active:
+
+- PIN/Pattern/Password set, verify, wrong-credential rejection and clear via
+  KanaTEE Gatekeeper, including PIN surviving reboot.
+- `SamsungKeyManager::generateMasterKey` + `cipherMasterkey` encrypt created
+  `user_0/.masterkey` (`onUserPasswordChanged INITIALIZE_1`), and unlock after
+  reboot decrypted it (`cipherMasterkey mode 0 result 0`).
 
 ## Next milestones
 
@@ -175,11 +197,7 @@ after verifying SELinux rules with `dmesg | grep avc`.
 2. **Biometric HAT integration**: expose `hat.issue` / `hat.verify` in the
    KanaTEE API and route fingerprint/face HAT authority through KanaTEE so the
    HALs no longer depend on the broken TEE HAT path.
-3. **Install on device**: push `dist/kanatee-module/`, verify SELinux rules
-   against `dmesg | grep avc`, confirm `gatekeeper.mdfpp.so` bind mount, and
-   exercise lock-screen credential creation with the standalone Keymaster
-   service active.
-4. **Kernel AF_ALG**: `scripts/enable-kernel-afalg.sh` + rebuild VaniCho boot
+3. **Kernel AF_ALG**: `scripts/enable-kernel-afalg.sh` + rebuild VaniCho boot
    image so hashing/HMAC run in-kernel (AES-GCM still needs `algif_aead`).
 
 ## Known caveats
@@ -189,5 +207,6 @@ after verifying SELinux rules with `dmesg | grep avc`.
 - The Gatekeeper HAL currently connects per call and has no persistent failure
   counter across daemon restarts (in-memory throttle resets with the process).
 - The Keymaster HAL currently supports AES-256-GCM and HMAC-SHA256; RSA/EC,
-  attestation and symmetric export return unsupported errors. The standalone
-  HIDL service has not yet been made the live default service on the device.
+  attestation and symmetric export return unsupported errors. Old app Keystore
+  blobs created by stock KNOX/Keymaster may still fail; new credential and
+  Keystore master-key flows work with KanaTEE.

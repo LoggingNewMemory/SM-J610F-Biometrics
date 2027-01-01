@@ -1,0 +1,4 @@
+# Gatekeeper HIDL service (PIN HAL) connects to kanateed's control socket.
+allow hal_gatekeeper_default vendor_data_file dir { search open read getattr }
+allow hal_gatekeeper_default vendor_data_file sock_file { getattr open read write ioctl }
+allow hal_gatekeeper_default vendor_data_file unix_stream_socket connectto

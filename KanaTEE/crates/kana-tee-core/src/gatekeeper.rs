@@ -192,7 +192,11 @@ impl GateKeeperService for SoftwareGatekeeper {
             flags: 0,
             salt: self.random_u64()?,
             signature: [0u8; 32],
-            hardware_backed: false,
+            // Handles are issued through the Gatekeeper HAL. `gatekeeperd`
+            // routes verification back to the HAL only when this flag is set;
+            // otherwise it treats the handle as legacy software Gatekeeper and
+            // bypasses KanaTEE, causing verify to fail.
+            hardware_backed: true,
         };
         handle.signature = self.compute_signature(&handle, desired_password)?;
         self.reset_failures(uid);
@@ -279,6 +283,7 @@ mod tests {
         let gk = service(clock);
 
         let handle = gk.enroll(0, None, b"1234").unwrap();
+        assert!(handle.hardware_backed);
         let outcome = gk.verify(0, 77, &handle, b"1234").unwrap();
         assert_eq!(outcome.token.challenge, 77);
         assert_eq!(outcome.token.authenticator_type, HW_AUTH_PASSWORD);

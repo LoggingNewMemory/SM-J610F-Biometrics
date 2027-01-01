@@ -12,6 +12,7 @@ pub mod abi;
 pub mod params;
 pub mod service;
 
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr;
 use std::slice;
@@ -27,13 +28,58 @@ static MODULE_METHODS: HwModuleMethods = HwModuleMethods {
 };
 
 static MODULE_ID: &[u8] = b"keymaster\0";
-static MODULE_NAME: &[u8] = b"KanaTEE Keymaster HAL\0";
+// Samsung's SKeymaster3Device only routes the vendor
+// encrypt_password_hwkey_v2 begin purpose (0x65/0x66) to a legacy Keymaster2
+// module when its hw_module_t name starts with "Keymaster MDFPP" and
+// reserved[0] points at a vendor-ops table whose +0x10 slot is the hook.
+static MODULE_NAME: &[u8] = b"Keymaster MDFPP KanaTEE\0";
 static MODULE_AUTHOR: &[u8] = b"KanaTEE\0";
 
+pub type EncryptPasswordHwKeyV2Fn = unsafe extern "C" fn(
+    *const Keymaster2Device,
+    *const u8,
+    u32,
+    *const u8,
+    *const u8,
+    u32,
+    *mut u8,
+    u32,
+    *const u8,
+    *const u8,
+    *mut u8,
+    *mut u8,
+    c_int,
+) -> c_int;
+
+#[repr(C)]
+pub struct KeymasterVendorOps {
+    pub reserved_before_hook: [usize; 4],
+    pub encrypt_password_hwkey_v2: Option<EncryptPasswordHwKeyV2Fn>,
+}
+
+static VENDOR_OPS: KeymasterVendorOps = KeymasterVendorOps {
+    reserved_before_hook: [0; 4],
+    encrypt_password_hwkey_v2: Some(hal_encrypt_password_hwkey_v2),
+};
+
 unsafe impl Sync for HwModule {}
+unsafe impl Sync for KeymasterVendorOps {}
+
+/// Wrapper that lets `hal_open` publish the process-local vendor-ops pointer
+/// into the exported `HMI` structure without making the symbol itself mutable
+/// to callers.
+#[repr(transparent)]
+pub struct SyncHwModule(UnsafeCell<HwModule>);
+unsafe impl Sync for SyncHwModule {}
+
+impl SyncHwModule {
+    pub fn get(&self) -> *mut HwModule {
+        self.0.get()
+    }
+}
 
 #[no_mangle]
-pub static HMI: HwModule = HwModule {
+pub static HMI: SyncHwModule = SyncHwModule(UnsafeCell::new(HwModule {
     tag: HARDWARE_MODULE_TAG,
     module_api_version: KEYMASTER_MODULE_API_VERSION_2_0,
     hal_api_version: HARDWARE_HAL_API_VERSION,
@@ -43,7 +89,7 @@ pub static HMI: HwModule = HwModule {
     methods: &MODULE_METHODS as *const HwModuleMethods,
     dso: ptr::null_mut(),
     reserved: [0; 25],
-};
+}));
 
 unsafe fn context_from_device<'a>(dev: *const Keymaster2Device) -> Option<&'a KeymasterContext> {
     if dev.is_null() {
@@ -73,6 +119,9 @@ unsafe extern "C" fn hal_open(
     }
     *device = ptr::null_mut();
 
+    unsafe {
+        (*HMI.get()).reserved[0] = &VENDOR_OPS as *const KeymasterVendorOps as usize;
+    }
     let context = Box::into_raw(Box::new(KeymasterContext::new(KanaTeeClient::from_env())));
     let dev = Box::new(Keymaster2Device {
         common: HwDevice {
@@ -149,6 +198,63 @@ unsafe extern "C" fn hal_add_rng_entropy(
         slice::from_raw_parts(data, data_length)
     };
     context.add_rng_entropy(data)
+}
+
+unsafe extern "C" fn hal_encrypt_password_hwkey_v2(
+    dev: *const Keymaster2Device,
+    password: *const u8,
+    password_len: u32,
+    salt: *const u8,
+    data: *const u8,
+    data_len: u32,
+    out: *mut u8,
+    out_len: u32,
+    iv: *const u8,
+    aad: *const u8,
+    tag: *mut u8,
+    out_tag: *mut u8,
+    mode: c_int,
+) -> c_int {
+    let Some(context) = context_from_device(dev) else {
+        return KM_ERROR_UNEXPECTED_NULL_POINTER;
+    };
+    if password.is_null()
+        || salt.is_null()
+        || iv.is_null()
+        || aad.is_null()
+        || tag.is_null()
+        || out_tag.is_null()
+        || (data_len > 0 && data.is_null())
+        || (out_len > 0 && out.is_null())
+    {
+        return KM_ERROR_UNEXPECTED_NULL_POINTER;
+    }
+    let password = slice::from_raw_parts(password, password_len as usize);
+    let salt = slice::from_raw_parts(salt, 16);
+    let data = if data_len == 0 {
+        &[]
+    } else {
+        slice::from_raw_parts(data, data_len as usize)
+    };
+    let iv = slice::from_raw_parts(iv, 16);
+    let aad = slice::from_raw_parts(aad, 16);
+    let tag = slice::from_raw_parts_mut(tag, 16);
+    let out_tag = slice::from_raw_parts_mut(out_tag, 16);
+    if out_len < data_len {
+        return KM_ERROR_INVALID_INPUT_LENGTH;
+    }
+    let out = slice::from_raw_parts_mut(out, data_len as usize);
+    context.password_hwkey(
+        mode,
+        password,
+        salt,
+        data,
+        iv,
+        aad,
+        out,
+        tag,
+        out_tag,
+    )
 }
 
 unsafe extern "C" fn hal_generate_key(
@@ -498,7 +604,7 @@ mod tests {
         let (socket, stop, server) = start_test_server(&dir);
 
         unsafe {
-            let module = &HMI as *const HwModule;
+            let module = HMI.get() as *const HwModule;
             let mut device: *mut HwDevice = ptr::null_mut();
             let open = (*module).methods.as_ref().unwrap().open.unwrap();
             assert_eq!(

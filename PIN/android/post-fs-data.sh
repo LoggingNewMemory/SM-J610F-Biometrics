@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Bind-mount the KanaTEE Gatekeeper HAL over the broken MDFPP module.
+# Bind-mount the PIN Gatekeeper HAL over the broken MDFPP module.
 MODDIR=${0%/*}
 
 SRC="$MODDIR/libgatekeeper_kana.so"
@@ -11,5 +11,5 @@ if [ -f "$SRC" ] && [ -e "$DST" ]; then
     chcon u:object_r:vendor_file:s0 "$SRC" 2>/dev/null || true
     mount --bind "$SRC" "$DST"
 else
-    echo "kanatee: missing $SRC or $DST" > /data/adb/kanatee-error.log
+    echo "pin: missing $SRC or $DST" > /data/adb/pin-error.log
 fi
