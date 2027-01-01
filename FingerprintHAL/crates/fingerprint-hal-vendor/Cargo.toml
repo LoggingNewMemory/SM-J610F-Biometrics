@@ -1,0 +1,9 @@
+[package]
+name = "fingerprint-hal-vendor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fingerprint-hal-core = { path = "../fingerprint-hal-core" }
+libc = "0.2"
