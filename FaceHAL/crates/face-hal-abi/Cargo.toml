@@ -1,0 +1,17 @@
+[package]
+name = "face-hal-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Builds an in-memory backend; used only for on-device ABI validation without
+# touching the vendor TEE stack.
+mock-backend = []
+
+[dependencies]
+face-hal-core = { path = "../face-hal-core" }
+face-hal-vendor = { path = "../face-hal-vendor" }
