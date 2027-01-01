@@ -9,6 +9,13 @@ pub const HW_AUTH_TOKEN_UNSIGNED_LEN: usize = 37;
 pub const HW_AUTH_PASSWORD: u32 = 1;
 pub const HW_AUTH_BIOMETRIC: u32 = 2;
 
+/// Authority that verifies framework-issued HAT tokens and re-signs tokens
+/// produced by the fingerprint engine with KanaTEE's shared HAT key.
+pub trait HatAuthority: Send + Sync {
+    fn verify(&self, token: &HwAuthToken) -> Result<bool, HalError>;
+    fn resign(&self, token: &HwAuthToken) -> Result<HwAuthToken, HalError>;
+}
+
 /// Android `hw_auth_token_t`, shared byte-for-byte with Gatekeeper/Keymaster
 /// and KanaTEE (`kana-tee-core::hat::HwAuthToken`).
 ///

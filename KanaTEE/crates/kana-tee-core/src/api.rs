@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 
 use crate::error::KanaError;
 use crate::gatekeeper::GateKeeperService;
-use crate::hat::PasswordHandle;
+use crate::hat::{HatService, HwAuthToken, PasswordHandle};
 use crate::hex;
 use crate::keymaster::{KeyAlgorithm, KeyId, KeyParams, KeyPurpose, KeymasterService};
 
@@ -15,16 +15,19 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct KanaTeeApi {
     gatekeeper: Arc<dyn GateKeeperService>,
     keymaster: Arc<dyn KeymasterService>,
+    hat: Arc<dyn HatService>,
 }
 
 impl KanaTeeApi {
     pub fn new(
         gatekeeper: Arc<dyn GateKeeperService>,
         keymaster: Arc<dyn KeymasterService>,
+        hat: Arc<dyn HatService>,
     ) -> Self {
         Self {
             gatekeeper,
             keymaster,
+            hat,
         }
     }
 
@@ -66,6 +69,9 @@ impl KanaTeeApi {
             "keymaster.delete_all" => self.keymaster_delete_all(request),
             "keymaster.password_hwkey_encrypt" => self.keymaster_password_hwkey_encrypt(request),
             "keymaster.password_hwkey_decrypt" => self.keymaster_password_hwkey_decrypt(request),
+            "hat.issue" => self.hat_issue(request),
+            "hat.verify" => self.hat_verify(request),
+            "hat.resign" => self.hat_resign(request),
             _ => Err(KanaError::Unsupported("unknown op")),
         }
     }
@@ -222,6 +228,39 @@ impl KanaTeeApi {
             .password_hwkey_decrypt(&password, &salt, &nonce, &aad, &ciphertext, &tag)?;
         Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
     }
+
+    fn hat_issue(&self, request: &Value) -> Result<Value, KanaError> {
+        let authenticator_type = optional_u64(request, "authenticator_type")?.unwrap_or(2) as u32;
+        let challenge = optional_u64(request, "challenge")?.unwrap_or(0);
+        let user_id = optional_u64(request, "user_id")?.unwrap_or(0);
+        let authenticator_id = optional_u64(request, "authenticator_id")?.unwrap_or(0);
+        let timestamp_ms = optional_u64(request, "timestamp_ms")?.unwrap_or(0);
+        let token = self.hat.issue(
+            authenticator_type,
+            challenge,
+            user_id,
+            authenticator_id,
+            timestamp_ms,
+        )?;
+        Ok(json!({ "token_hex": hex::encode(&token.to_bytes()) }))
+    }
+
+    fn hat_verify(&self, request: &Value) -> Result<Value, KanaError> {
+        let token = parse_hat_token(request)?;
+        let valid = self.hat.verify(&token)?;
+        Ok(json!({ "valid": valid }))
+    }
+
+    fn hat_resign(&self, request: &Value) -> Result<Value, KanaError> {
+        let token = parse_hat_token(request)?;
+        let resigned = self.hat.resign(&token)?;
+        Ok(json!({ "token_hex": hex::encode(&resigned.to_bytes()) }))
+    }
+}
+
+fn parse_hat_token(request: &Value) -> Result<HwAuthToken, KanaError> {
+    let bytes = hex::decode(required_str(request, "token_hex")?)?;
+    HwAuthToken::from_bytes(&bytes)
 }
 
 fn parse_key_params(request: &Value) -> Result<KeyParams, KanaError> {

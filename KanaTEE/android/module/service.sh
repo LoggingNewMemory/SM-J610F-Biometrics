@@ -26,11 +26,11 @@ while [ ! -S "$SOCKET" ] && [ "$i" -lt 50 ]; do
 done
 
 if [ -S "$SOCKET" ]; then
-    # Let the PIN module hook reload the Gatekeeper HAL once the backend is up.
-    PIN_HOOK="$MODDIR/pin-service.sh"
-    if [ -x "$PIN_HOOK" ]; then
-        "$PIN_HOOK"
-    fi
+    # Let component hooks (PIN, FingerprintHAL, ...) reload their services once
+    # the KanaTEE backend socket is ready.
+    for HOOK in "$MODDIR"/*-service.sh; do
+        [ -x "$HOOK" ] && "$HOOK"
+    done
 
     # Standalone KanaTEE Keymaster 3.0 HIDL service. Stop the stock service so
     # our process can own android.hardware.keymaster@3.0::IKeymasterDevice/default.

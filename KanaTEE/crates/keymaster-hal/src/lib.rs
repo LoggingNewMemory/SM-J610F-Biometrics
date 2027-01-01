@@ -530,14 +530,19 @@ mod tests {
             kana_tee_core::sealing::MasterKey::from_bytes([3u8; 32]),
         );
         let km = kana_tee_core::keymaster::SoftwareKeymaster::new(
-            crypto,
+            crypto.clone(),
             Arc::new(sealer),
             dir.join("keys"),
         )
         .unwrap();
+        let hat = Arc::new(kana_tee_core::hat::AuthTokenSigner::new(
+            crypto,
+            kana_tee_core::sealing::MasterKey::from_bytes([4u8; 32]),
+        ));
         let api = Arc::new(kana_tee_core::api::KanaTeeApi::new(
             Arc::new(gk),
             Arc::new(km),
+            hat,
         ));
 
         let stop = Arc::new(AtomicBool::new(false));

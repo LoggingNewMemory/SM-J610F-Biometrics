@@ -16,7 +16,8 @@ functional on the device.
 | --- | --- |
 | `crates/fingerprint-hal-core` | Platform-free contracts, state machine, mock backend, HAT token type, and the C-layout notification message. |
 | `crates/fingerprint-hal-vendor` | `FingerprintBackend` adapter that resolves and calls `libbauthserver.so` (`ss_*`) at runtime. |
-| `crates/fingerprint-hal-abi` | `cdylib` exporting `HMI` (`hw_module_t`) and the Samsung `fingerprint_device_t` callback table. |
+| `crates/fingerprint-hal-kana` | `HatAuthority` adapter over KanaTEE's JSON socket (`hat.verify`, `hat.resign`). |
+| `crates/fingerprint-hal-abi` | `cdylib` exporting `HMI` (`hw_module_t`) and the Samsung `fingerprint_device_t` callback table; composes vendor backend with `HatProtectedBackend`. |
 
 ### Design
 
@@ -159,9 +160,39 @@ open and cleared on close. The callback decodes `fingerprint_msg_t` through
   `version:1 || challenge:u64 BE || user_id:u64 BE || authenticator_id:u64 BE ||
   authenticator_type:u32 BE || timestamp:u64 BE || hmac[32]`, with
   `authenticator_type = 2` (`HW_AUTH_BIOMETRIC`).
-- The existing `biometrics_fix_sm_j610f` module patches
-  `libbauthserver.so`/`libbauthtzcommon.so` and forces AOSP software Keymaster;
-  this HAL does not require additional TEE changes.
+- The patched `libbauthserver.so`/`libbauthtzcommon.so` now live in
+  `android/prebuilt/` and are mounted by this workspace's module hook.
+
+## Android integration and KanaTEE HAT
+
+`android/` now owns the Android-facing integration that used to live in the
+legacy `biometrics_fix_sm_j610f` template:
+
+- `android/fingerprint-post-fs-data.sh` bind-mounts the Rust
+  `fingerprint.default.so` over the stock HAL shim and the patched vendor
+  libraries (`libbauthserver.so`, `libbauthtzcommon.so`) over `/vendor/lib/`.
+- `android/fingerprint-service.sh` restarts `vendor.fps_hal` after KanaTEE is
+  ready.
+- `android/sepolicy.rule` grants `hal_fingerprint_default` access to the
+  KanaTEE control socket.
+- `android/prebuilt/` carries the patched SM-J610F vendor libraries.
+  `patches/patch_libbauthserver.py` and `patches/patch_libbauthtzcommon.py`
+  regenerate them from the matching stock firmware binaries.
+
+The Rust HAL composes `VendorBackend` with `HatProtectedBackend` and
+`fingerprint-hal-kana::KanaTeeHat` on Android:
+
+- `enroll()` checks the framework-issued `hw_auth_token_t` against KanaTEE's
+  `hat.verify` API.
+- `Authenticated` notify events are re-signed through KanaTEE's `hat.resign`
+  API, so the framework receives a token signed by the shared KanaTEE HAT key.
+- The vendor `libbauthserver.so` stack remains responsible for the physical
+  sensor/TEE fingerprint matching; the legacy libraries still bypass the dead
+  TEE HAT check on this Knox-tripped device.
+
+The root `Build.sh` builds this workspace and overlays `fingerprint.default.so`,
+the patched vendor libraries, hooks, and SELinux rules into the single
+`kanatee` module.
 
 ## Build and test
 
@@ -192,21 +223,18 @@ adb shell 'chmod 755 /data/local/tmp/hal_probe && \
 
 Result on the SM-J610F (API 29): `HAL probe OK (events=4)`.
 
-The vendor build is intentionally not yet bind-mounted over
-`/vendor/lib/hw/fingerprint.default.so`, and `open()` through the live vendor
-stack has not been exercised while the stock service owns the sensor. To test
-the drop-in later: push `dist/fingerprint.default.so` to the device, bind-mount
-it over `/vendor/lib/hw/fingerprint.default.so`, restart the fingerprint
-service, and check `dmesg | grep avc` and `dumpsys fingerprint`.
+The vendor build is bind-mounted over
+`/vendor/lib/hw/fingerprint.default.so` by the `kanatee` module. On the
+SM-J610F (API 29) the fingerprint HIDL service loads the Rust HAL, reports
+zero HAL deaths, and opens the Egis ET523 sensor through the patched vendor
+backend. A live HAL smoke probe verified KanaTEE `hat.issue` / `hat.verify` /
+`hat.resign` and enrollment with a KanaTEE-signed token.
 
 ## Next steps
 
-1. Exercise the vendor-backed HAL on-device in a service restart window and
-   verify event delivery through the real `libbauthserver.so` stack.
-2. Move HAT issuance/verification into KanaTEE (`hat.issue` / `hat.verify` API
-   on `KanaTeeApi` using the existing `hat_key` hierarchy) and add a
-   `KanaTeeHatAuthority` client in the core so biometric authentication no
-   longer depends on the dead TEE HAT path.
-3. If full TZ replacement is desired later, add a native Egis `/dev/esfp0`
+1. Complete an on-device physical-finger enrollment/authentication pass
+   (requires touching the sensor) and verify the re-signed biometric token in
+   Keymaster/auth flows.
+2. If full TZ replacement is desired later, add a native Egis `/dev/esfp0`
    sensor backend (column interrupt via `poll`, ioctl `0x40186b00`) and a
    template matcher behind the existing `FingerprintBackend` contract.

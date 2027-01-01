@@ -12,6 +12,7 @@ use kana_tee_core::crypto::{CryptoProvider, KernelCrypto};
 use kana_tee_core::gatekeeper::{
     Clock, GateKeeperService, GatekeeperPolicy, SoftwareGatekeeper, SystemClock,
 };
+use kana_tee_core::hat::{AuthTokenSigner, HatService};
 use kana_tee_core::keymaster::{KeymasterService, SoftwareKeymaster};
 use kana_tee_core::keyring::KeyHierarchy;
 use kana_tee_core::sealing::{AesGcmSealer, FileMasterKey, MasterKeyProvider, Sealer};
@@ -76,6 +77,8 @@ fn compose(state_dir: &Path) -> Result<Composition> {
         Arc::new(AesGcmSealer::new(crypto.clone(), keymaster_key));
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let hat: Arc<dyn HatService> =
+        Arc::new(AuthTokenSigner::new(crypto.clone(), hat_key.clone()));
     let gatekeeper: Arc<dyn GateKeeperService> = Arc::new(SoftwareGatekeeper::new(
         crypto.clone(),
         gatekeeper_key,
@@ -90,7 +93,7 @@ fn compose(state_dir: &Path) -> Result<Composition> {
     )?);
 
     Ok(Composition {
-        api: KanaTeeApi::new(gatekeeper, keymaster),
+        api: KanaTeeApi::new(gatekeeper, keymaster, hat),
         _crypto: crypto,
     })
 }
@@ -223,6 +226,24 @@ fn selftest() -> Result<()> {
         return Err(KanaError::Internal(format!("verify failed: {verify}")));
     }
 
+    let issued = api.handle(&serde_json::json!({
+        "op": "hat.issue",
+        "authenticator_type": 2,
+        "challenge": 99,
+        "user_id": 0,
+        "authenticator_id": 5,
+        "timestamp_ms": 1234,
+    }));
+    let hat_token_hex = issued["token_hex"].as_str().unwrap_or("").to_string();
+    let hat_verify = api.handle(&serde_json::json!({
+        "op": "hat.verify",
+        "token_hex": hat_token_hex,
+    }));
+    let hat_resign = api.handle(&serde_json::json!({
+        "op": "hat.resign",
+        "token_hex": hat_token_hex,
+    }));
+
     let generated = api.handle(&serde_json::json!({
         "op": "keymaster.generate",
         "algorithm": "aes256gcm",
@@ -250,10 +271,15 @@ fn selftest() -> Result<()> {
         && verify["token_hex"]
             .as_str()
             .map(|t| !t.is_empty())
+            .unwrap_or(false)
+        && hat_verify["valid"] == serde_json::Value::Bool(true)
+        && hat_resign["token_hex"]
+            .as_str()
+            .map(|t| t == hat_token_hex)
             .unwrap_or(false);
     if !ok {
         return Err(KanaError::Internal(format!(
-            "selftest mismatch: verify={verify} decrypted={decrypted}"
+            "selftest mismatch: verify={verify} decrypted={decrypted} hat_issue={issued} hat_verify={hat_verify} hat_resign={hat_resign}"
         )));
     }
 

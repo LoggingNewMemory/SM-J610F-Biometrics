@@ -15,3 +15,4 @@ mock-backend = []
 [dependencies]
 fingerprint-hal-core = { path = "../fingerprint-hal-core" }
 fingerprint-hal-vendor = { path = "../fingerprint-hal-vendor" }
+fingerprint-hal-kana = { path = "../fingerprint-hal-kana" }

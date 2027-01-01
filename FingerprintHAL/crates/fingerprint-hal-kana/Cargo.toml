@@ -1,0 +1,10 @@
+[package]
+name = "fingerprint-hal-kana"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fingerprint-hal-core = { path = "../fingerprint-hal-core" }
+kana-tee-client = { path = "../../../KanaTEE/crates/kana-tee-client" }
+serde_json = "1.0"

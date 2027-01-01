@@ -85,6 +85,9 @@ vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so
 - **Gatekeeper**: AOSP-compatible `password_handle_t` v2 (58 bytes) and
   `hw_auth_token_t` (69 bytes, HMAC over 37 bytes), failure throttling and
   lockout with boot-time clock.
+- **HAT**: shared `hw_auth_token_t` issue/verify/resign authority over the JSON
+  API (`hat.issue`, `hat.verify`, `hat.resign`); used by Gatekeeper and
+  biometric HALs.
 - **Keymaster**: AES-256-GCM and HMAC-SHA256 keys with purpose checks,
   individual files sealed under an HKDF-derived key, atomic writes (0600).
   JSON ops cover random-nonce encrypt/decrypt, raw GCM encrypt/decrypt with a
@@ -154,6 +157,9 @@ enroll → verify(correct) → verify(wrong rejected) → delete → close.
 {"op":"keymaster.delete_all"}
 {"op":"keymaster.password_hwkey_encrypt","password_hex":"...","salt_hex":"...","nonce_hex":"...","aad_hex":"...","plaintext_hex":"..."}
 {"op":"keymaster.password_hwkey_decrypt","password_hex":"...","salt_hex":"...","nonce_hex":"...","aad_hex":"...","ciphertext_hex":"...","tag_hex":"..."}
+{"op":"hat.issue","authenticator_type":2,"challenge":42,"user_id":0,"authenticator_id":1,"timestamp_ms":1234}
+{"op":"hat.verify","token_hex":"..."}
+{"op":"hat.resign","token_hex":"..."}
 ```
 
 Every response is `{"ok":true,...}` or `{"ok":false,"error":"..."}`.
@@ -194,9 +200,9 @@ active:
 1. **Keymaster completeness**: asymmetric RSA/ECDSA, attestation, import/export
    formats, persistent operation/access-control policy, and HAT auth-token
    enforcement (currently auth-token tags are recorded but not enforced).
-2. **Biometric HAT integration**: expose `hat.issue` / `hat.verify` in the
-   KanaTEE API and route fingerprint/face HAT authority through KanaTEE so the
-   HALs no longer depend on the broken TEE HAT path.
+2. **Biometric HAT integration**: `hat.issue` / `hat.verify` / `hat.resign`
+   are available; FingerprintHAL verifies enrollment tokens and re-signs
+   authentication tokens through KanaTEE. FaceHAL integration remains.
 3. **Kernel AF_ALG**: `scripts/enable-kernel-afalg.sh` + rebuild VaniCho boot
    image so hashing/HMAC run in-kernel (AES-GCM still needs `algif_aead`).
 

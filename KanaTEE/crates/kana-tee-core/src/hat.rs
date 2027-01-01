@@ -122,6 +122,32 @@ pub struct AuthTokenSigner {
     key: MasterKey,
 }
 
+/// Hardware-auth-token authority contract shared by Gatekeeper and KanaTEE's
+/// JSON API (used by biometric HALs to verify/re-sign tokens).
+pub trait HatService: Send + Sync {
+    fn issue(
+        &self,
+        authenticator_type: u32,
+        challenge: u64,
+        user_id: u64,
+        authenticator_id: u64,
+        timestamp_ms: u64,
+    ) -> Result<HwAuthToken>;
+
+    fn verify(&self, token: &HwAuthToken) -> Result<bool>;
+
+    /// Re-signs an existing token while preserving its authenticator fields.
+    fn resign(&self, token: &HwAuthToken) -> Result<HwAuthToken> {
+        self.issue(
+            token.authenticator_type,
+            token.challenge,
+            token.user_id,
+            token.authenticator_id,
+            token.timestamp,
+        )
+    }
+}
+
 impl AuthTokenSigner {
     pub fn new(crypto: Arc<dyn CryptoProvider>, key: MasterKey) -> Self {
         Self { crypto, key }
@@ -155,6 +181,30 @@ impl AuthTokenSigner {
             .crypto
             .hmac_sha256(self.key.expose(), &token.unsigned_bytes())?;
         Ok(bool::from(expected.ct_eq(&token.hmac)))
+    }
+}
+
+impl HatService for AuthTokenSigner {
+    fn issue(
+        &self,
+        authenticator_type: u32,
+        challenge: u64,
+        user_id: u64,
+        authenticator_id: u64,
+        timestamp_ms: u64,
+    ) -> Result<HwAuthToken> {
+        AuthTokenSigner::issue(
+            self,
+            authenticator_type,
+            challenge,
+            user_id,
+            authenticator_id,
+            timestamp_ms,
+        )
+    }
+
+    fn verify(&self, token: &HwAuthToken) -> Result<bool> {
+        AuthTokenSigner::verify(self, token)
     }
 }
 

@@ -155,10 +155,15 @@ mod tests {
         let socket = dir.join("control.sock");
         let listener = UnixListener::bind(&socket).unwrap();
 
-        let core = kana_tee_core::crypto::SoftwareCrypto::new();
+        let core: Arc<dyn kana_tee_core::crypto::CryptoProvider> =
+            Arc::new(kana_tee_core::crypto::SoftwareCrypto::new());
+        let hat = Arc::new(kana_tee_core::hat::AuthTokenSigner::new(
+            core.clone(),
+            kana_tee_core::sealing::MasterKey::from_bytes([2u8; 32]),
+        ));
         let api = Arc::new(kana_tee_core::api::KanaTeeApi::new(
             Arc::new(kana_tee_core::gatekeeper::SoftwareGatekeeper::new(
-                Arc::new(core),
+                core.clone(),
                 kana_tee_core::sealing::MasterKey::from_bytes([1u8; 32]),
                 kana_tee_core::sealing::MasterKey::from_bytes([2u8; 32]),
                 Arc::new(kana_tee_core::gatekeeper::SystemClock),
@@ -166,15 +171,16 @@ mod tests {
             )),
             Arc::new(
                 kana_tee_core::keymaster::SoftwareKeymaster::new(
-                    Arc::new(kana_tee_core::crypto::SoftwareCrypto::new()),
+                    core.clone(),
                     Arc::new(kana_tee_core::sealing::AesGcmSealer::new(
-                        Arc::new(kana_tee_core::crypto::SoftwareCrypto::new()),
+                        core,
                         kana_tee_core::sealing::MasterKey::from_bytes([3u8; 32]),
                     )),
                     dir.join("keys"),
                 )
                 .unwrap(),
             ),
+            hat,
         ));
 
         let server = std::thread::spawn(move || {

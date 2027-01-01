@@ -3,6 +3,7 @@ members = [
     "crates/fingerprint-hal-core",
     "crates/fingerprint-hal-abi",
     "crates/fingerprint-hal-vendor",
+    "crates/fingerprint-hal-kana",
 ]
 resolver = "2"
 
