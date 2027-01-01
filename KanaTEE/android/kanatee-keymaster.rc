@@ -1,0 +1,9 @@
+# Standalone KanaTEE Keymaster 3.0 HIDL service (draft init unit).
+# The Magisk/KernelSU module launches the binary from its own directory after
+# kanateed is ready; this rc documents the equivalent ROM-level service.
+service vendor.kanatee.keymaster-3-0 /data/adb/modules/kanatee/vendor.kanatee.hardware.keymaster@3.0-service
+    class late_start
+    user root
+    group root system
+    disabled
+    oneshot

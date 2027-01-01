@@ -158,6 +158,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "kana-keymaster-hal"
+version = "0.1.0"
+dependencies = [
+ "kana-tee-client",
+ "kana-tee-core",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "kana-keymaster-service"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "kana-tee-client"
 version = "0.1.0"
 dependencies = [

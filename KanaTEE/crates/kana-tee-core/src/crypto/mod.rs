@@ -137,7 +137,9 @@ mod tests {
     #[test]
     fn hmac_sha256_rfc4231_case_2() {
         for provider in providers() {
-            let mac = provider.hmac_sha256(b"Jefe", b"what do ya want for nothing?").unwrap();
+            let mac = provider
+                .hmac_sha256(b"Jefe", b"what do ya want for nothing?")
+                .unwrap();
             assert_eq!(
                 crate::hex::encode(&mac),
                 "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
@@ -152,7 +154,9 @@ mod tests {
             let salt = crate::hex::decode("000102030405060708090a0b0c").unwrap();
             let info = crate::hex::decode("f0f1f2f3f4f5f6f7f8f9").unwrap();
             let mut out = [0u8; 42];
-            provider.hkdf_sha256(Some(&salt), &ikm, &info, &mut out).unwrap();
+            provider
+                .hkdf_sha256(Some(&salt), &ikm, &info, &mut out)
+                .unwrap();
             assert_eq!(
                 crate::hex::encode(&out),
                 "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
@@ -175,8 +179,12 @@ mod tests {
 
             let mut tampered = ciphertext.clone();
             tampered[0] ^= 0x01;
-            assert!(provider.aes256_gcm_open(&key, &nonce, b"aad", &tampered).is_err());
-            assert!(provider.aes256_gcm_open(&key, &nonce, b"other", &ciphertext).is_err());
+            assert!(provider
+                .aes256_gcm_open(&key, &nonce, b"aad", &tampered)
+                .is_err());
+            assert!(provider
+                .aes256_gcm_open(&key, &nonce, b"other", &ciphertext)
+                .is_err());
         }
     }
 }

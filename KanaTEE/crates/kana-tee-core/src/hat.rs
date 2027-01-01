@@ -182,9 +182,7 @@ mod tests {
     fn token_sign_and_verify() {
         let crypto: Arc<dyn CryptoProvider> = Arc::new(SoftwareCrypto::new());
         let signer = AuthTokenSigner::new(crypto, MasterKey::from_bytes([1u8; 32]));
-        let token = signer
-            .issue(HW_AUTH_PASSWORD, 42, 7, 0, 123456)
-            .unwrap();
+        let token = signer.issue(HW_AUTH_PASSWORD, 42, 7, 0, 123456).unwrap();
         let bytes = token.to_bytes();
         assert_eq!(bytes.len(), TOKEN_LEN);
         let parsed = HwAuthToken::from_bytes(&bytes).unwrap();

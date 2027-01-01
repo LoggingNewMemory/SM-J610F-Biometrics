@@ -173,9 +173,9 @@ impl Sealer for AesGcmSealer {
     fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<SealedBlob> {
         let mut nonce = [0u8; AES_GCM_NONCE_LEN];
         self.crypto.fill_random(&mut nonce)?;
-        let ciphertext =
-            self.crypto
-                .aes256_gcm_seal(self.key.expose(), &nonce, aad, plaintext)?;
+        let ciphertext = self
+            .crypto
+            .aes256_gcm_seal(self.key.expose(), &nonce, aad, plaintext)?;
         Ok(SealedBlob::from_parts(nonce, ciphertext))
     }
 

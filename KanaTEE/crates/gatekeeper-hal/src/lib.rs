@@ -229,8 +229,7 @@ unsafe extern "C" fn hal_enroll(
         "password_hex": hex_encode(desired),
     });
     if current_password_handle_length > 0 {
-        let Some(handle) =
-            bytes_from_raw(current_password_handle, current_password_handle_length)
+        let Some(handle) = bytes_from_raw(current_password_handle, current_password_handle_length)
         else {
             return -EINVAL;
         };
@@ -251,7 +250,11 @@ unsafe extern "C" fn hal_enroll(
     let Ok(handle) = hex_decode(handle_hex) else {
         return -EPERM;
     };
-    write_output(&handle, enrolled_password_handle, enrolled_password_handle_length)
+    write_output(
+        &handle,
+        enrolled_password_handle,
+        enrolled_password_handle_length,
+    )
 }
 
 unsafe extern "C" fn hal_verify(
@@ -266,8 +269,7 @@ unsafe extern "C" fn hal_verify(
     auth_token_length: *mut u32,
     request_reenroll: *mut bool,
 ) -> c_int {
-    let Some(handle) =
-        bytes_from_raw(enrolled_password_handle, enrolled_password_handle_length)
+    let Some(handle) = bytes_from_raw(enrolled_password_handle, enrolled_password_handle_length)
     else {
         return -EINVAL;
     };
@@ -354,7 +356,10 @@ mod tests {
             dir.join("keys"),
         )
         .unwrap();
-        let api = Arc::new(kana_tee_core::api::KanaTeeApi::new(Arc::new(gk), Arc::new(km)));
+        let api = Arc::new(kana_tee_core::api::KanaTeeApi::new(
+            Arc::new(gk),
+            Arc::new(km),
+        ));
 
         let server = std::thread::spawn(move || {
             for _ in 0..5 {
@@ -374,7 +379,11 @@ mod tests {
             init_module();
             assert!(!HMI.methods.is_null());
             let mut device: *mut HwDevice = ptr::null_mut();
-            let rc = hal_open(ptr::addr_of!(HMI), b"gatekeeper\0".as_ptr() as *const c_char, &mut device);
+            let rc = hal_open(
+                ptr::addr_of!(HMI),
+                b"gatekeeper\0".as_ptr() as *const c_char,
+                &mut device,
+            );
             assert_eq!(rc, 0);
             let gk_dev = device as *mut GatekeeperDevice;
 
@@ -415,9 +424,10 @@ mod tests {
             assert_eq!(rc, 0);
             assert_eq!(token_len, 69);
             assert!(!reenroll);
-            let token = kana_tee_core::hat::HwAuthToken::from_bytes(
-                slice::from_raw_parts(token_ptr, token_len as usize),
-            )
+            let token = kana_tee_core::hat::HwAuthToken::from_bytes(slice::from_raw_parts(
+                token_ptr,
+                token_len as usize,
+            ))
             .unwrap();
             assert_eq!(token.challenge, 42);
             assert_eq!(

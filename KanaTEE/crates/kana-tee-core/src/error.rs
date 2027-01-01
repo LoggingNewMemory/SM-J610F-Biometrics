@@ -21,7 +21,10 @@ impl fmt::Display for KanaError {
             KanaError::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             KanaError::NotFound => write!(f, "not found"),
             KanaError::AuthFailed { attempts_remaining } => {
-                write!(f, "authentication failed ({attempts_remaining} attempts remaining)")
+                write!(
+                    f,
+                    "authentication failed ({attempts_remaining} attempts remaining)"
+                )
             }
             KanaError::LockedOut { retry_after_ms } => {
                 write!(f, "locked out, retry after {retry_after_ms} ms")

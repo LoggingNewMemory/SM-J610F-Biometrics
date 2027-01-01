@@ -7,3 +7,9 @@ allow magisk self:capability { dac_override chown fowner setgid };
 
 allow hal_gatekeeper vendor_data_file:dir { search open read getattr };
 allow hal_gatekeeper vendor_data_file:sock_file { getattr open read write unix_stream_socket connectto };
+
+# Standalone KanaTEE Keymaster HIDL service (started from the module as root).
+allow magisk hal_keymaster_hwservice:hwservice_manager { add find };
+allow magisk hwservicemanager:binder { call transfer };
+allow magisk hwbinder:binder { call transfer };
+allow magisk self:capability { dac_override chown fowner setgid };

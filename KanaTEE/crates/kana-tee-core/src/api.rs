@@ -60,6 +60,10 @@ impl KanaTeeApi {
             "keymaster.decrypt" => self.keymaster_decrypt(request),
             "keymaster.sign" => self.keymaster_sign(request),
             "keymaster.verify" => self.keymaster_verify(request),
+            "keymaster.encrypt_raw" => self.keymaster_encrypt_raw(request),
+            "keymaster.decrypt_raw" => self.keymaster_decrypt_raw(request),
+            "keymaster.import" => self.keymaster_import(request),
+            "keymaster.delete_all" => self.keymaster_delete_all(request),
             _ => Err(KanaError::Unsupported("unknown op")),
         }
     }
@@ -113,28 +117,8 @@ impl KanaTeeApi {
     }
 
     fn keymaster_generate(&self, request: &Value) -> Result<Value, KanaError> {
-        let algorithm = match required_str(request, "algorithm")? {
-            "aes256gcm" | "aes-256-gcm" => KeyAlgorithm::Aes256Gcm,
-            "hmacsha256" | "hmac-sha256" => KeyAlgorithm::HmacSha256,
-            _ => return Err(KanaError::InvalidInput("unknown algorithm")),
-        };
-        let purposes = request
-            .get("purposes")
-            .and_then(Value::as_array)
-            .ok_or(KanaError::InvalidInput("missing purposes array"))?
-            .iter()
-            .map(|value| match value.as_str() {
-                Some("encrypt") => Ok(KeyPurpose::Encrypt),
-                Some("decrypt") => Ok(KeyPurpose::Decrypt),
-                Some("sign") => Ok(KeyPurpose::Sign),
-                Some("verify") => Ok(KeyPurpose::Verify),
-                _ => Err(KanaError::InvalidInput("unknown key purpose")),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let id = self
-            .keymaster
-            .generate_key(&KeyParams { algorithm, purposes })?;
+        let params = parse_key_params(request)?;
+        let id = self.keymaster.generate_key(&params)?;
         Ok(json!({ "key_id": hex::encode(&id) }))
     }
 
@@ -174,6 +158,65 @@ impl KanaTeeApi {
         let valid = self.keymaster.verify(&id, &data, &signature)?;
         Ok(json!({ "valid": valid }))
     }
+
+    fn keymaster_encrypt_raw(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let nonce = hex::decode(required_str(request, "nonce_hex")?)?;
+        let aad = optional_hex(request, "aad_hex")?;
+        let plaintext = hex::decode(required_str(request, "plaintext_hex")?)?;
+        let ciphertext = self
+            .keymaster
+            .encrypt_with_nonce(&id, &nonce, &aad, &plaintext)?;
+        Ok(json!({ "ciphertext_hex": hex::encode(&ciphertext) }))
+    }
+
+    fn keymaster_decrypt_raw(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let nonce = hex::decode(required_str(request, "nonce_hex")?)?;
+        let aad = optional_hex(request, "aad_hex")?;
+        let ciphertext = hex::decode(required_str(request, "ciphertext_hex")?)?;
+        let plaintext = self
+            .keymaster
+            .decrypt_with_nonce(&id, &nonce, &aad, &ciphertext)?;
+        Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
+    }
+
+    fn keymaster_import(&self, request: &Value) -> Result<Value, KanaError> {
+        let params = parse_key_params(request)?;
+        let material = hex::decode(required_str(request, "key_hex")?)?;
+        let id = self.keymaster.import_key(&params, &material)?;
+        Ok(json!({ "key_id": hex::encode(&id) }))
+    }
+
+    fn keymaster_delete_all(&self, _request: &Value) -> Result<Value, KanaError> {
+        self.keymaster.delete_all_keys()?;
+        Ok(json!({}))
+    }
+}
+
+fn parse_key_params(request: &Value) -> Result<KeyParams, KanaError> {
+    let algorithm = match required_str(request, "algorithm")? {
+        "aes256gcm" | "aes-256-gcm" => KeyAlgorithm::Aes256Gcm,
+        "hmacsha256" | "hmac-sha256" => KeyAlgorithm::HmacSha256,
+        _ => return Err(KanaError::InvalidInput("unknown algorithm")),
+    };
+    let purposes = request
+        .get("purposes")
+        .and_then(Value::as_array)
+        .ok_or(KanaError::InvalidInput("missing purposes array"))?
+        .iter()
+        .map(|value| match value.as_str() {
+            Some("encrypt") => Ok(KeyPurpose::Encrypt),
+            Some("decrypt") => Ok(KeyPurpose::Decrypt),
+            Some("sign") => Ok(KeyPurpose::Sign),
+            Some("verify") => Ok(KeyPurpose::Verify),
+            _ => Err(KanaError::InvalidInput("unknown key purpose")),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(KeyParams {
+        algorithm,
+        purposes,
+    })
 }
 
 fn required_str<'a>(request: &'a Value, key: &'static str) -> Result<&'a str, KanaError> {

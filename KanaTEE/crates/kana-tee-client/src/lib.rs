@@ -76,8 +76,8 @@ impl KanaTeeClient {
         stream.set_read_timeout(Some(self.timeout))?;
         stream.set_write_timeout(Some(self.timeout))?;
 
-        let mut payload = serde_json::to_vec(request)
-            .map_err(|err| ClientError::Protocol(err.to_string()))?;
+        let mut payload =
+            serde_json::to_vec(request).map_err(|err| ClientError::Protocol(err.to_string()))?;
         payload.push(b'\n');
         stream.write_all(&payload)?;
         stream.flush()?;
@@ -196,9 +196,7 @@ mod tests {
         assert_eq!(pong["ok"], Value::Bool(true));
         assert_eq!(pong["service"], "kana-tee");
 
-        assert!(client
-            .request(&serde_json::json!({"op": "bogus"}))
-            .is_err());
+        assert!(client.request(&serde_json::json!({"op": "bogus"})).is_err());
 
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

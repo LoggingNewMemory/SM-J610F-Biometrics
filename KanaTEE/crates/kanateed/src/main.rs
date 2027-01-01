@@ -12,7 +12,7 @@ use kana_tee_core::crypto::{CryptoProvider, KernelCrypto};
 use kana_tee_core::gatekeeper::{
     Clock, GateKeeperService, GatekeeperPolicy, SoftwareGatekeeper, SystemClock,
 };
-use kana_tee_core::keymaster::{SoftwareKeymaster, KeymasterService};
+use kana_tee_core::keymaster::{KeymasterService, SoftwareKeymaster};
 use kana_tee_core::keyring::KeyHierarchy;
 use kana_tee_core::sealing::{AesGcmSealer, FileMasterKey, MasterKeyProvider, Sealer};
 use kana_tee_core::{hex, KanaError, Result};
@@ -36,8 +36,7 @@ impl Configuration {
                     state_dir = PathBuf::from(args.next().ok_or("--state-dir needs a value")?);
                 }
                 "--socket" => {
-                    socket_path =
-                        Some(PathBuf::from(args.next().ok_or("--socket needs a value")?));
+                    socket_path = Some(PathBuf::from(args.next().ok_or("--socket needs a value")?));
                 }
                 "--selftest" => selftest = true,
                 "--version" => {
@@ -48,8 +47,7 @@ impl Configuration {
             }
         }
 
-        let socket_path =
-            socket_path.unwrap_or_else(|| state_dir.join("control.sock"));
+        let socket_path = socket_path.unwrap_or_else(|| state_dir.join("control.sock"));
         Ok(Self {
             state_dir,
             socket_path,
@@ -237,7 +235,10 @@ fn selftest() -> Result<()> {
         "aad_hex": hex::encode(b"aad"),
         "plaintext_hex": hex::encode(b"kana-tee"),
     }));
-    let ciphertext_hex = encrypted["ciphertext_hex"].as_str().unwrap_or("").to_string();
+    let ciphertext_hex = encrypted["ciphertext_hex"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let decrypted = api.handle(&serde_json::json!({
         "op": "keymaster.decrypt",
         "key_id": key_id,
@@ -246,7 +247,10 @@ fn selftest() -> Result<()> {
     }));
     let plain_hex = decrypted["plaintext_hex"].as_str().unwrap_or("");
     let ok = plain_hex == hex::encode(b"kana-tee")
-        && verify["token_hex"].as_str().map(|t| !t.is_empty()).unwrap_or(false);
+        && verify["token_hex"]
+            .as_str()
+            .map(|t| !t.is_empty())
+            .unwrap_or(false);
     if !ok {
         return Err(KanaError::Internal(format!(
             "selftest mismatch: verify={verify} decrypted={decrypted}"

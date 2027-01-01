@@ -44,7 +44,9 @@ export CC_armv7_linux_androideabi="$CLANG"
 export AR_armv7_linux_androideabi="$AR"
 
 cd "$ROOT"
-cargo build --release --target armv7-linux-androideabi -p kanateed -p kana-gatekeeper-hal
+cargo build --release --target armv7-linux-androideabi -p kanateed -p kana-gatekeeper-hal -p kana-keymaster-hal -p kana-keymaster-service
 
 echo "Built: $ROOT/target/armv7-linux-androideabi/release/kanateed"
 echo "Built: $ROOT/target/armv7-linux-androideabi/release/libgatekeeper_kana.so"
+echo "Built: $ROOT/target/armv7-linux-androideabi/release/libkeymaster_kana.so"
+echo "Built: $ROOT/target/armv7-linux-androideabi/release/kanatee-keymaster-service"

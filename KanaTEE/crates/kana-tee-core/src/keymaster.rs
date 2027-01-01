@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{CryptoProvider, AES_GCM_NONCE_LEN};
 use crate::error::{KanaError, Result};
-use crate::sealing::{ensure_private_dir, Sealer, SealedBlob};
+use crate::sealing::{ensure_private_dir, SealedBlob, Sealer};
 
 pub type KeyId = [u8; 16];
 pub const KEY_MATERIAL_LEN: usize = 32;
@@ -86,6 +86,30 @@ pub trait KeymasterService: Send + Sync {
     fn decrypt(&self, id: &KeyId, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>>;
     fn sign(&self, id: &KeyId, data: &[u8]) -> Result<Vec<u8>>;
     fn verify(&self, id: &KeyId, data: &[u8], signature: &[u8]) -> Result<bool>;
+
+    /// AES-256-GCM seal with a caller-provided nonce (Keymaster HAL path).
+    fn encrypt_with_nonce(
+        &self,
+        id: &KeyId,
+        nonce: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// AES-256-GCM open with a caller-provided nonce (Keymaster HAL path).
+    fn decrypt_with_nonce(
+        &self,
+        id: &KeyId,
+        nonce: &[u8],
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// Stores caller-provided key material (imported Keymaster keys).
+    fn import_key(&self, params: &KeyParams, material: &[u8]) -> Result<KeyId>;
+
+    /// Removes every stored key (Keymaster deleteAllKeys).
+    fn delete_all_keys(&self) -> Result<()>;
 }
 
 struct KeyRecord {
@@ -201,7 +225,9 @@ impl SoftwareKeymaster {
     fn load_allowing(&self, id: &KeyId, purpose: KeyPurpose) -> Result<KeyRecord> {
         let record = self.load(id)?;
         if !record.params.allows(purpose) {
-            return Err(KanaError::InvalidInput("key is not authorized for this purpose"));
+            return Err(KanaError::InvalidInput(
+                "key is not authorized for this purpose",
+            ));
         }
         Ok(record)
     }
@@ -210,7 +236,9 @@ impl SoftwareKeymaster {
 impl KeymasterService for SoftwareKeymaster {
     fn generate_key(&self, params: &KeyParams) -> Result<KeyId> {
         if params.purposes.is_empty() {
-            return Err(KanaError::InvalidInput("at least one key purpose is required"));
+            return Err(KanaError::InvalidInput(
+                "at least one key purpose is required",
+            ));
         }
         let mut id = [0u8; 16];
         for _ in 0..8 {
@@ -287,6 +315,86 @@ impl KeymasterService for SoftwareKeymaster {
         }
         Ok(bool::from(expected.ct_eq(signature)))
     }
+
+    fn encrypt_with_nonce(
+        &self,
+        id: &KeyId,
+        nonce: &[u8],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
+        let record = self.load_allowing(id, KeyPurpose::Encrypt)?;
+        if record.params.algorithm != KeyAlgorithm::Aes256Gcm {
+            return Err(KanaError::InvalidInput("key is not an AES-GCM key"));
+        }
+        if nonce.len() != AES_GCM_NONCE_LEN {
+            return Err(KanaError::InvalidInput("AES-GCM nonce must be 12 bytes"));
+        }
+        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
+        let nonce: [u8; AES_GCM_NONCE_LEN] = nonce.try_into().unwrap();
+        self.crypto.aes256_gcm_seal(&key, &nonce, aad, plaintext)
+    }
+
+    fn decrypt_with_nonce(
+        &self,
+        id: &KeyId,
+        nonce: &[u8],
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>> {
+        let record = self.load_allowing(id, KeyPurpose::Decrypt)?;
+        if record.params.algorithm != KeyAlgorithm::Aes256Gcm {
+            return Err(KanaError::InvalidInput("key is not an AES-GCM key"));
+        }
+        if nonce.len() != AES_GCM_NONCE_LEN {
+            return Err(KanaError::InvalidInput("AES-GCM nonce must be 12 bytes"));
+        }
+        if ciphertext.len() < 16 {
+            return Err(KanaError::InvalidInput("ciphertext too short"));
+        }
+        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
+        let nonce: [u8; AES_GCM_NONCE_LEN] = nonce.try_into().unwrap();
+        self.crypto.aes256_gcm_open(&key, &nonce, aad, ciphertext)
+    }
+
+    fn import_key(&self, params: &KeyParams, material: &[u8]) -> Result<KeyId> {
+        if params.purposes.is_empty() {
+            return Err(KanaError::InvalidInput(
+                "at least one key purpose is required",
+            ));
+        }
+        if material.len() != params.algorithm.key_len() {
+            return Err(KanaError::InvalidInput("imported key has wrong length"));
+        }
+        let mut id = [0u8; 16];
+        for _ in 0..8 {
+            self.crypto.fill_random(&mut id)?;
+            if !self.key_path(&id).exists() {
+                break;
+            }
+        }
+        let record = KeyRecord {
+            params: params.clone(),
+            material: Zeroizing::new(material.to_vec()),
+        };
+        self.save(&id, &record)?;
+        Ok(id)
+    }
+
+    fn delete_all_keys(&self) -> Result<()> {
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_file() {
+                match fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(KanaError::Io(err)),
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -297,8 +405,10 @@ mod tests {
 
     fn keymaster(dir: PathBuf) -> SoftwareKeymaster {
         let crypto: Arc<dyn CryptoProvider> = Arc::new(SoftwareCrypto::new());
-        let sealer: Arc<dyn Sealer> =
-            Arc::new(AesGcmSealer::new(crypto.clone(), MasterKey::from_bytes([9u8; 32])));
+        let sealer: Arc<dyn Sealer> = Arc::new(AesGcmSealer::new(
+            crypto.clone(),
+            MasterKey::from_bytes([9u8; 32]),
+        ));
         SoftwareKeymaster::new(crypto, sealer, dir).unwrap()
     }
 
@@ -329,8 +439,44 @@ mod tests {
         assert!(km.verify(&hmac, b"message", &tag).unwrap());
         assert!(!km.verify(&hmac, b"message!", &tag).unwrap());
 
+        let nonce = [5u8; 12];
+        let raw = km.encrypt_with_nonce(&aes, &nonce, b"aad", b"raw").unwrap();
+        assert_eq!(
+            km.decrypt_with_nonce(&aes, &nonce, b"aad", &raw).unwrap(),
+            b"raw"
+        );
+        assert!(km
+            .decrypt_with_nonce(&aes, &[0u8; 12], b"aad", &raw)
+            .is_err());
+
+        let imported = km
+            .import_key(
+                &KeyParams {
+                    algorithm: KeyAlgorithm::Aes256Gcm,
+                    purposes: vec![KeyPurpose::Encrypt, KeyPurpose::Decrypt],
+                },
+                &[0x42; 32],
+            )
+            .unwrap();
+        assert_eq!(
+            km.decrypt_with_nonce(
+                &imported,
+                &nonce,
+                b"",
+                &km.encrypt_with_nonce(&imported, &nonce, b"", b"imp")
+                    .unwrap()
+            )
+            .unwrap(),
+            b"imp"
+        );
+
         km.delete_key(&aes).unwrap();
         assert!(matches!(km.delete_key(&aes), Err(KanaError::NotFound)));
+        km.delete_all_keys().unwrap();
+        assert!(matches!(
+            km.encrypt_with_nonce(&imported, &nonce, b"", b"x"),
+            Err(KanaError::NotFound)
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

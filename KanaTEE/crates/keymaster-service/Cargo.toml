@@ -1,0 +1,12 @@
+[package]
+name = "kana-keymaster-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kanatee-keymaster-service"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.191"

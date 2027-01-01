@@ -5,9 +5,7 @@ use subtle::ConstantTimeEq;
 
 use crate::crypto::CryptoProvider;
 use crate::error::{KanaError, Result};
-use crate::hat::{
-    AuthTokenSigner, HwAuthToken, PasswordHandle, HANDLE_VERSION, HW_AUTH_PASSWORD,
-};
+use crate::hat::{AuthTokenSigner, HwAuthToken, PasswordHandle, HANDLE_VERSION, HW_AUTH_PASSWORD};
 use crate::sealing::MasterKey;
 
 /// Time source so throttling can be tested deterministically.
@@ -111,11 +109,7 @@ impl SoftwareGatekeeper {
         self.crypto.hmac_sha256(self.signing_key.expose(), &input)
     }
 
-    fn signature_matches(
-        &self,
-        handle: &PasswordHandle,
-        password: &[u8],
-    ) -> Result<bool> {
+    fn signature_matches(&self, handle: &PasswordHandle, password: &[u8]) -> Result<bool> {
         let expected = self.compute_signature(handle, password)?;
         Ok(bool::from(expected.ct_eq(&handle.signature)))
     }
@@ -171,7 +165,9 @@ impl GateKeeperService for SoftwareGatekeeper {
         let user_id = match current {
             Some((handle, current_password)) => {
                 if handle.version != HANDLE_VERSION {
-                    return Err(KanaError::Unsupported("unsupported password handle version"));
+                    return Err(KanaError::Unsupported(
+                        "unsupported password handle version",
+                    ));
                 }
                 if !self.signature_matches(handle, current_password)? {
                     return Err(KanaError::AuthFailed {
@@ -215,7 +211,9 @@ impl GateKeeperService for SoftwareGatekeeper {
             return Err(KanaError::LockedOut { retry_after_ms });
         }
         if handle.version != HANDLE_VERSION {
-            return Err(KanaError::Unsupported("unsupported password handle version"));
+            return Err(KanaError::Unsupported(
+                "unsupported password handle version",
+            ));
         }
 
         if !self.signature_matches(handle, password)? {
@@ -224,13 +222,9 @@ impl GateKeeperService for SoftwareGatekeeper {
         }
 
         self.reset_failures(uid);
-        let token = self.tokens.issue(
-            HW_AUTH_PASSWORD,
-            challenge,
-            handle.user_id,
-            0,
-            now,
-        )?;
+        let token = self
+            .tokens
+            .issue(HW_AUTH_PASSWORD, challenge, handle.user_id, 0, now)?;
         Ok(VerifyOutcome {
             token,
             request_reenroll: false,
@@ -289,9 +283,7 @@ mod tests {
         assert_eq!(outcome.token.challenge, 77);
         assert_eq!(outcome.token.authenticator_type, HW_AUTH_PASSWORD);
 
-        let updated = gk
-            .enroll(0, Some((&handle, b"1234")), b"5678")
-            .unwrap();
+        let updated = gk.enroll(0, Some((&handle, b"1234")), b"5678").unwrap();
         assert!(gk.verify(0, 1, &updated, b"5678").is_ok());
         assert!(gk.verify(0, 1, &updated, b"1234").is_err());
     }
@@ -304,11 +296,15 @@ mod tests {
 
         assert!(matches!(
             gk.verify(0, 1, &handle, b"wrong"),
-            Err(KanaError::AuthFailed { attempts_remaining: 1 })
+            Err(KanaError::AuthFailed {
+                attempts_remaining: 1
+            })
         ));
         assert!(matches!(
             gk.verify(0, 1, &handle, b"wrong"),
-            Err(KanaError::AuthFailed { attempts_remaining: 0 })
+            Err(KanaError::AuthFailed {
+                attempts_remaining: 0
+            })
         ));
         assert!(matches!(
             gk.verify(0, 1, &handle, b"1234"),

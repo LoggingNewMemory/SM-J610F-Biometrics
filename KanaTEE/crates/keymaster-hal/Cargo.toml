@@ -1,0 +1,17 @@
+[package]
+name = "kana-keymaster-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "keymaster_kana"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kana-tee-client = { path = "../kana-tee-client" }
+serde_json = "1.0.157"
+libc = "0.2.191"
+
+[dev-dependencies]
+kana-tee-core = { path = "../kana-tee-core" }
