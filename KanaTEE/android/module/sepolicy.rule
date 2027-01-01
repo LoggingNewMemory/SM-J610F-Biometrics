@@ -1,15 +1,19 @@
-# Draft Magisk sepolicy rules for KanaTEE. Verify with `dmesg | grep avc`
-# and adjust if the daemon runs under a different domain.
-allow magisk vendor_data_file:dir { create_dir_perms };
-allow magisk vendor_data_file:file create_file_perms;
-allow magisk vendor_data_file:sock_file create_file_perms;
-allow magisk self:capability { dac_override chown fowner setgid };
+# KernelSU sepolicy rules for KanaTEE.
+# KernelSU syntax: allow <source> <target> <class> { permissions }
+# (SELinux type:class shorthand is not accepted by ksud's parser.)
 
-allow hal_gatekeeper vendor_data_file:dir { search open read getattr };
-allow hal_gatekeeper vendor_data_file:sock_file { getattr open read write unix_stream_socket connectto };
+# ksu domain runs the module scripts and the standalone Keymaster service.
+allow ksu vendor_data_file dir { search write add_name remove_name open read getattr }
+allow ksu vendor_data_file file { create open read write getattr unlink }
+allow ksu vendor_data_file sock_file { create open read write getattr unlink }
+allow ksu self capability { dac_override chown fowner setgid }
+
+# Gatekeeper HIDL service connects to kanateed's control socket.
+allow hal_gatekeeper_default vendor_data_file dir { search open read getattr }
+allow hal_gatekeeper_default vendor_data_file sock_file { getattr open read write ioctl }
+allow hal_gatekeeper_default vendor_data_file unix_stream_socket connectto
 
 # Standalone KanaTEE Keymaster HIDL service (started from the module as root).
-allow magisk hal_keymaster_hwservice:hwservice_manager { add find };
-allow magisk hwservicemanager:binder { call transfer };
-allow magisk hwbinder:binder { call transfer };
-allow magisk self:capability { dac_override chown fowner setgid };
+allow ksu hal_keymaster_hwservice hwservice_manager { add find }
+allow ksu hwservicemanager binder { call transfer }
+allow ksu hwbinder binder { call transfer }
