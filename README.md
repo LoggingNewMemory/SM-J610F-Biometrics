@@ -54,7 +54,7 @@ The stock TEE Gatekeeper is left intact and must remain enabled.
 
 ## Module
 
-Install the single module directory `modules/biometrics_fix_sm_j610f/` into `/data/adb/modules/` and reboot.
+Module templates live in `TemplateModule/`. Run `./Build.sh` to build the compiled flashable modules into `modules/` (gitignored); set `FLASH_TO_DEVICE=1` to install them to `/data/adb/modules/` and reboot, or install `TemplateModule/biometrics_fix_sm_j610f/` manually into `/data/adb/modules/`.
 
 Module metadata:
 
@@ -75,7 +75,7 @@ What it does in `post-fs-data.sh`:
 With root via KernelSU/Magisk:
 
 ```sh
-adb push modules/biometrics_fix_sm_j610f /data/local/tmp/
+adb push TemplateModule/biometrics_fix_sm_j610f /data/local/tmp/
 
 adb shell su -c '
   rm -rf /data/adb/modules/biometrics_fix_sm_j610f

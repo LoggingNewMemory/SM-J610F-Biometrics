@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Build the SM-J610F-Biometrics modules and optionally install them to the device.
+#
+# Module templates live in TemplateModule/; compiled flashable modules are
+# assembled into modules/ (gitignored).
+#
+# FLASH_TO_DEVICE=1 installs every compiled module under modules/ into
+# /data/adb/modules and reboots the device.
+# FLASH_TO_DEVICE=0 only builds the modules.
+FLASH_TO_DEVICE=1
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATE_DIR="$ROOT/TemplateModule"
+MODULES_DIR="$ROOT/modules"
+KANA_MODULE_SRC="$ROOT/KanaTEE/dist/kanatee-module"
+KANA_MODULE_DST="$MODULES_DIR/kanatee"
+
+echo "=== Building KanaTEE module ==="
+"$ROOT/KanaTEE/scripts/package-module.sh"
+
+echo "=== Assembling $MODULES_DIR ==="
+rm -rf "$MODULES_DIR"
+mkdir -p "$MODULES_DIR"
+
+for template_dir in "$TEMPLATE_DIR"/*; do
+    [ -d "$template_dir" ] || continue
+    [ -f "$template_dir/module.prop" ] || continue
+    cp -a "$template_dir" "$MODULES_DIR/$(basename "$template_dir")"
+done
+
+cp -a "$KANA_MODULE_SRC" "$KANA_MODULE_DST"
+
+# Normalize permissions for every assembled module.
+for module_dir in "$MODULES_DIR"/*; do
+    [ -d "$module_dir" ] || continue
+    [ -f "$module_dir/module.prop" ] || continue
+    chmod 0755 "$module_dir/post-fs-data.sh" 2>/dev/null || true
+    chmod 0755 "$module_dir/service.sh" 2>/dev/null || true
+    chmod 0755 "$module_dir/kanateed" 2>/dev/null || true
+    chmod 0755 "$module_dir/vendor.kanatee.hardware.keymaster@3.0-service" 2>/dev/null || true
+    chmod 0644 "$module_dir"/*.so 2>/dev/null || true
+    chmod 0644 "$module_dir/module.prop" 2>/dev/null || true
+    chmod 0644 "$module_dir/sepolicy.rule" 2>/dev/null || true
+done
+
+echo "=== Built modules ==="
+for module_dir in "$MODULES_DIR"/*; do
+    [ -d "$module_dir" ] || continue
+    [ -f "$module_dir/module.prop" ] || continue
+    module_id="$(sed -n 's/^id=//p' "$module_dir/module.prop" | head -n 1)"
+    printf '  %-20s -> %s\n' "$module_id" "$module_dir"
+done
+
+if [ "$FLASH_TO_DEVICE" -eq 0 ]; then
+    echo "FLASH_TO_DEVICE=0: build only (set FLASH_TO_DEVICE=1 to install and reboot)."
+    exit 0
+fi
+
+if [ "$FLASH_TO_DEVICE" -ne 1 ]; then
+    echo "error: FLASH_TO_DEVICE must be 1 or 0" >&2
+    exit 1
+fi
+
+echo "=== Checking adb device ==="
+if ! adb get-state 2>/dev/null | grep -qx 'device'; then
+    echo "error: no adb device in 'device' state" >&2
+    exit 1
+fi
+
+for module_dir in "$MODULES_DIR"/*; do
+    [ -d "$module_dir" ] || continue
+    [ -f "$module_dir/module.prop" ] || continue
+    module_id="$(sed -n 's/^id=//p' "$module_dir/module.prop" | head -n 1)"
+    [ -n "$module_id" ] || {
+        echo "error: missing id= in $module_dir/module.prop" >&2
+        exit 1
+    }
+
+    echo "=== Flashing module '$module_id' ==="
+    adb shell "rm -rf /data/local/tmp/$module_id" >/dev/null
+    adb push "$module_dir" "/data/local/tmp/$module_id" >/dev/null
+    adb shell "su -c '
+        rm -rf /data/adb/modules/$module_id
+        cp -a /data/local/tmp/$module_id /data/adb/modules/$module_id
+        rm -rf /data/local/tmp/$module_id
+        chown -R root:root /data/adb/modules/$module_id
+        chmod 0755 /data/adb/modules/$module_id/post-fs-data.sh 2>/dev/null || true
+        chmod 0755 /data/adb/modules/$module_id/service.sh 2>/dev/null || true
+        for f in /data/adb/modules/$module_id/kanateed \
+                 /data/adb/modules/$module_id/vendor.kanatee.hardware.keymaster@3.0-service; do
+            [ -f \"\$f\" ] && chmod 0755 \"\$f\"
+        done
+        chmod 0644 /data/adb/modules/$module_id/*.so 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/module.prop 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/sepolicy.rule 2>/dev/null || true
+    '"
+done
+
+echo "=== Rebooting device ==="
+adb reboot
+echo "Done: modules installed and reboot requested."
