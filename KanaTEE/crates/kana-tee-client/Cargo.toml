@@ -1,0 +1,11 @@
+[package]
+name = "kana-tee-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json = "1.0.157"
+
+[dev-dependencies]
+kana-tee-core = { path = "../kana-tee-core" }

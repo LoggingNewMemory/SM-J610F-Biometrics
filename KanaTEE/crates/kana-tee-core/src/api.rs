@@ -1,0 +1,209 @@
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::error::KanaError;
+use crate::gatekeeper::GateKeeperService;
+use crate::hat::PasswordHandle;
+use crate::hex;
+use crate::keymaster::{KeyAlgorithm, KeyId, KeyParams, KeyPurpose, KeymasterService};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Transport-agnostic JSON API. A Unix-socket, Binder or HIDL transport only
+/// needs to hand parsed JSON objects to [`KanaTeeApi::handle`].
+pub struct KanaTeeApi {
+    gatekeeper: Arc<dyn GateKeeperService>,
+    keymaster: Arc<dyn KeymasterService>,
+}
+
+impl KanaTeeApi {
+    pub fn new(
+        gatekeeper: Arc<dyn GateKeeperService>,
+        keymaster: Arc<dyn KeymasterService>,
+    ) -> Self {
+        Self {
+            gatekeeper,
+            keymaster,
+        }
+    }
+
+    pub fn handle(&self, request: &Value) -> Value {
+        match self.dispatch(request) {
+            Ok(mut value) => {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("ok".into(), Value::Bool(true));
+                }
+                value
+            }
+            Err(err) => json!({ "ok": false, "error": err.to_string() }),
+        }
+    }
+
+    fn dispatch(&self, request: &Value) -> Result<Value, KanaError> {
+        let op = request
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or(KanaError::InvalidInput("missing op"))?;
+        match op {
+            "ping" => Ok(json!({
+                "service": "kana-tee",
+                "version": VERSION,
+            })),
+            "gatekeeper.enroll" => self.gatekeeper_enroll(request),
+            "gatekeeper.verify" => self.gatekeeper_verify(request),
+            "gatekeeper.delete_user" => self.gatekeeper_delete_user(request),
+            "gatekeeper.delete_all" => self.gatekeeper_delete_all(request),
+            "keymaster.generate" => self.keymaster_generate(request),
+            "keymaster.delete" => self.keymaster_delete(request),
+            "keymaster.encrypt" => self.keymaster_encrypt(request),
+            "keymaster.decrypt" => self.keymaster_decrypt(request),
+            "keymaster.sign" => self.keymaster_sign(request),
+            "keymaster.verify" => self.keymaster_verify(request),
+            _ => Err(KanaError::Unsupported("unknown op")),
+        }
+    }
+
+    fn gatekeeper_enroll(&self, request: &Value) -> Result<Value, KanaError> {
+        let uid = optional_u64(request, "uid")?.unwrap_or(0) as u32;
+        let password = hex::decode(required_str(request, "password_hex")?)?;
+
+        let current_handle;
+        let current_password;
+        let current = match (
+            request.get("current_handle_hex").and_then(Value::as_str),
+            request.get("current_password_hex").and_then(Value::as_str),
+        ) {
+            (Some(handle_hex), Some(password_hex)) => {
+                let bytes = hex::decode(handle_hex)?;
+                current_handle = PasswordHandle::from_bytes(&bytes)?;
+                current_password = hex::decode(password_hex)?;
+                Some((&current_handle, current_password.as_slice()))
+            }
+            _ => None,
+        };
+
+        let handle = self.gatekeeper.enroll(uid, current, &password)?;
+        Ok(json!({ "handle_hex": hex::encode(&handle.to_bytes()) }))
+    }
+
+    fn gatekeeper_verify(&self, request: &Value) -> Result<Value, KanaError> {
+        let uid = optional_u64(request, "uid")?.unwrap_or(0) as u32;
+        let challenge = optional_u64(request, "challenge")?.unwrap_or(0);
+        let handle_bytes = hex::decode(required_str(request, "handle_hex")?)?;
+        let handle = PasswordHandle::from_bytes(&handle_bytes)?;
+        let password = hex::decode(required_str(request, "password_hex")?)?;
+
+        let outcome = self.gatekeeper.verify(uid, challenge, &handle, &password)?;
+        Ok(json!({
+            "token_hex": hex::encode(&outcome.token.to_bytes()),
+            "request_reenroll": outcome.request_reenroll,
+        }))
+    }
+
+    fn gatekeeper_delete_user(&self, request: &Value) -> Result<Value, KanaError> {
+        let uid = optional_u64(request, "uid")?.unwrap_or(0) as u32;
+        self.gatekeeper.delete_user(uid)?;
+        Ok(json!({}))
+    }
+
+    fn gatekeeper_delete_all(&self, _request: &Value) -> Result<Value, KanaError> {
+        self.gatekeeper.delete_all_users()?;
+        Ok(json!({}))
+    }
+
+    fn keymaster_generate(&self, request: &Value) -> Result<Value, KanaError> {
+        let algorithm = match required_str(request, "algorithm")? {
+            "aes256gcm" | "aes-256-gcm" => KeyAlgorithm::Aes256Gcm,
+            "hmacsha256" | "hmac-sha256" => KeyAlgorithm::HmacSha256,
+            _ => return Err(KanaError::InvalidInput("unknown algorithm")),
+        };
+        let purposes = request
+            .get("purposes")
+            .and_then(Value::as_array)
+            .ok_or(KanaError::InvalidInput("missing purposes array"))?
+            .iter()
+            .map(|value| match value.as_str() {
+                Some("encrypt") => Ok(KeyPurpose::Encrypt),
+                Some("decrypt") => Ok(KeyPurpose::Decrypt),
+                Some("sign") => Ok(KeyPurpose::Sign),
+                Some("verify") => Ok(KeyPurpose::Verify),
+                _ => Err(KanaError::InvalidInput("unknown key purpose")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let id = self
+            .keymaster
+            .generate_key(&KeyParams { algorithm, purposes })?;
+        Ok(json!({ "key_id": hex::encode(&id) }))
+    }
+
+    fn keymaster_delete(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        self.keymaster.delete_key(&id)?;
+        Ok(json!({}))
+    }
+
+    fn keymaster_encrypt(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let aad = optional_hex(request, "aad_hex")?;
+        let plaintext = hex::decode(required_str(request, "plaintext_hex")?)?;
+        let ciphertext = self.keymaster.encrypt(&id, &aad, &plaintext)?;
+        Ok(json!({ "ciphertext_hex": hex::encode(&ciphertext) }))
+    }
+
+    fn keymaster_decrypt(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let aad = optional_hex(request, "aad_hex")?;
+        let ciphertext = hex::decode(required_str(request, "ciphertext_hex")?)?;
+        let plaintext = self.keymaster.decrypt(&id, &aad, &ciphertext)?;
+        Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
+    }
+
+    fn keymaster_sign(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let data = hex::decode(required_str(request, "data_hex")?)?;
+        let signature = self.keymaster.sign(&id, &data)?;
+        Ok(json!({ "signature_hex": hex::encode(&signature) }))
+    }
+
+    fn keymaster_verify(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let data = hex::decode(required_str(request, "data_hex")?)?;
+        let signature = hex::decode(required_str(request, "signature_hex")?)?;
+        let valid = self.keymaster.verify(&id, &data, &signature)?;
+        Ok(json!({ "valid": valid }))
+    }
+}
+
+fn required_str<'a>(request: &'a Value, key: &'static str) -> Result<&'a str, KanaError> {
+    request
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or(KanaError::InvalidInput("missing string field"))
+}
+
+fn optional_u64(request: &Value, key: &'static str) -> Result<Option<u64>, KanaError> {
+    match request.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or(KanaError::InvalidInput("field must be an unsigned integer")),
+    }
+}
+
+fn optional_hex(request: &Value, key: &'static str) -> Result<Vec<u8>, KanaError> {
+    match request.get(key).and_then(Value::as_str) {
+        Some(text) => hex::decode(text),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn parse_key_id(request: &Value) -> Result<KeyId, KanaError> {
+    let bytes = hex::decode(required_str(request, "key_id")?)?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| KanaError::InvalidInput("key_id must be 16 bytes"))
+}

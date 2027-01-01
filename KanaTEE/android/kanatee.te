@@ -1,0 +1,17 @@
+# Draft SELinux domain for KanaTEE (to be refined against the device policy).
+type kanatee, domain;
+type kanatee_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(kanatee)
+
+# State directory /data/vendor/kana-tee
+allow kanatee vendor_data_file:dir create_dir_perms;
+allow kanatee vendor_data_file:file create_file_perms;
+allow kanatee vendor_data_file:sock_file create_file_perms;
+
+# AF_ALG kernel crypto sockets (after enabling CONFIG_CRYPTO_USER_API_*)
+allow kanatee self:alg_socket create;
+allow kanatee self:tcp_socket { create bind read write };
+
+# /dev/urandom via getrandom()
+allow kanatee self:capability sys_admin;

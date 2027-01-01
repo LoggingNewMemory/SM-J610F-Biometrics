@@ -1,0 +1,17 @@
+[package]
+name = "kana-gatekeeper-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "gatekeeper_kana"
+crate-type = ["cdylib"]
+
+[dependencies]
+kana-tee-client = { path = "../kana-tee-client" }
+serde_json = "1.0.157"
+libc = "0.2.191"
+
+[dev-dependencies]
+kana-tee-core = { path = "../kana-tee-core" }

@@ -1,0 +1,6 @@
+id=kanatee
+name=KanaTEE Software TEE
+version=0.1.0
+versionCode=1
+author=Kana Wesley Yamada
+description=Software Gatekeeper/Keymaster/HAT backend replacing dead Knox TEE paths (SM-J610F)

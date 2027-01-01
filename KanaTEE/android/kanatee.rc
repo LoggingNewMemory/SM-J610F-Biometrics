@@ -1,0 +1,10 @@
+service kanatee /vendor/bin/kanateed --state-dir /data/vendor/kana-tee
+    class late_start
+    user root
+    group root system
+    seclabel u:r:kanatee:s0
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start kanatee

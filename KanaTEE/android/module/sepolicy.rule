@@ -1,0 +1,9 @@
+# Draft Magisk sepolicy rules for KanaTEE. Verify with `dmesg | grep avc`
+# and adjust if the daemon runs under a different domain.
+allow magisk vendor_data_file:dir { create_dir_perms };
+allow magisk vendor_data_file:file create_file_perms;
+allow magisk vendor_data_file:sock_file create_file_perms;
+allow magisk self:capability { dac_override chown fowner setgid };
+
+allow hal_gatekeeper vendor_data_file:dir { search open read getattr };
+allow hal_gatekeeper vendor_data_file:sock_file { getattr open read write unix_stream_socket connectto };
