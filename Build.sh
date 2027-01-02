@@ -25,6 +25,7 @@ PIN_DIR="$ROOT/PIN"
 FINGERPRINT_DIR="$ROOT/FingerprintHAL"
 FACE_DIR="$ROOT/FaceHAL"
 SAMSUNG_PASS_DIR="$ROOT/Misc/SamsungPass"
+TIMAPATCH_DIR="$ROOT/Misc/TIMAPatch"
 
 echo "=== Building KanaTEE module ==="
 "$ROOT/KanaTEE/scripts/package-module.sh"
@@ -53,7 +54,8 @@ done
 mkdir -p \
     "$KANA_MODULE_DST/KanaTEE" \
     "$KANA_MODULE_DST/libs" \
-    "$KANA_MODULE_DST/SamsungPass"
+    "$KANA_MODULE_DST/SamsungPass" \
+    "$KANA_MODULE_DST/TIMAPatch"
 
 # KanaTEE executables and service files.
 cp "$KANA_MODULE_SRC/kanateed" "$KANA_MODULE_DST/KanaTEE/kanateed"
@@ -83,6 +85,10 @@ cp "$SAMSUNG_PASS_DIR/prebuilt/AuthFramework.apk" \
 cp "$SAMSUNG_PASS_DIR/prebuilt/authnr-proxy.dex" \
    "$KANA_MODULE_DST/SamsungPass/authnr-proxy.dex"
 
+# TIMA PKM client patch.
+cp "$TIMAPATCH_DIR/prebuilt/libtlc_tima_pkm.so" \
+   "$KANA_MODULE_DST/TIMAPatch/libtlc_tima_pkm.so"
+
 # Normalize permissions for every assembled module.
 for module_dir in "$MODULES_DIR"/*; do
     [ -d "$module_dir" ] || continue
@@ -97,7 +103,8 @@ for module_dir in "$MODULES_DIR"/*; do
                 2>/dev/null || true
     chmod 0644 "$module_dir"/libs/*.so 2>/dev/null || true
     chmod 0644 "$module_dir"/SamsungPass/*.apk \
-               "$module_dir"/SamsungPass/*.dex 2>/dev/null || true
+               "$module_dir"/SamsungPass/*.dex \
+               "$module_dir"/TIMAPatch/*.so 2>/dev/null || true
     chmod 0644 "$module_dir/module.prop" "$module_dir/sepolicy.rule" 2>/dev/null || true
 done
 
@@ -155,7 +162,8 @@ for module_dir in "$MODULES_DIR"/*; do
                    2>/dev/null || true
         chmod 0644 /data/adb/modules/$module_id/libs/*.so 2>/dev/null || true
         chmod 0644 /data/adb/modules/$module_id/SamsungPass/*.apk \
-                   /data/adb/modules/$module_id/SamsungPass/*.dex 2>/dev/null || true
+                   /data/adb/modules/$module_id/SamsungPass/*.dex \
+                   /data/adb/modules/$module_id/TIMAPatch/*.so 2>/dev/null || true
         chmod 0644 /data/adb/modules/$module_id/module.prop \
                    /data/adb/modules/$module_id/sepolicy.rule 2>/dev/null || true
     '"

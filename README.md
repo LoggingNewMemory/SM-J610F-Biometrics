@@ -25,12 +25,13 @@ and adds compiled payloads into `modules/biometrics_fix_sm_j610f/` (gitignored):
 TemplateModule/biometrics_fix_sm_j610f/
 ├── module.prop, post-fs-data.sh, service.sh, sepolicy.rule
 ├── PIN/, FingerprintHAL/, FaceHAL/    # component hooks
-└── SamsungPass/                       # Samsung Pass hooks
+├── SamsungPass/                       # Samsung Pass hooks
+└── TIMAPatch/                         # TIMA PKM client patch hook
 
 modules/biometrics_fix_sm_j610f/
 ├── module.prop, post-fs-data.sh, service.sh, sepolicy.rule
 ├── KanaTEE/    # kanateed and Keymaster service
-├── PIN/, FingerprintHAL/, FaceHAL/, SamsungPass/   # hooks + payload
+├── PIN/, FingerprintHAL/, FaceHAL/, SamsungPass/, TIMAPatch/  # hooks + payload
 └── libs/       # all .so binaries
 ```
 
@@ -72,6 +73,13 @@ Workspace tests:
   dependency), so FaceService stores and loads an interim template.
 - The obsolete AOSP software Keymaster bind-mount and the old split `kanatee`
   module id are retired; all fixes ship together under `biometrics_fix_sm_j610f`.
+
+## TIMA Security Notice fix
+
+`Misc/TIMAPatch/` patches `/system/lib/libtlc_tima_pkm.so` (TIMA PKM client)
+so kernel measurement reports success instead of `MSG=kern_modified`, preventing
+PKMService/SecurityLogAgent from showing "Unauthorized actions have been
+detected". See `Misc/TIMAPatch/README.md`.
 
 ## Known limits
 
