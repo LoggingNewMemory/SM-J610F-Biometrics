@@ -74,6 +74,26 @@ impl CryptoProvider for KernelCrypto {
     ) -> Result<Vec<u8>> {
         self.fallback.aes256_gcm_open(key, nonce, aad, ciphertext)
     }
+
+    fn aes_gcm_seal(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.fallback.aes_gcm_seal(key, nonce, aad, plaintext)
+    }
+
+    fn aes_gcm_open(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.fallback.aes_gcm_open(key, nonce, aad, ciphertext)
+    }
 }
 
 struct Fd(libc::c_int);

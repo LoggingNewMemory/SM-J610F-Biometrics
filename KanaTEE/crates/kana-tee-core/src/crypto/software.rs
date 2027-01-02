@@ -1,6 +1,9 @@
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::aead::{consts::U12, Aead, KeyInit, Payload};
+use aes_gcm::aes::Aes192;
+use aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm, Key, Nonce};
 use sha2::{Digest, Sha256};
+
+type Aes192Gcm = AesGcm<Aes192, U12>;
 
 use super::{CryptoProvider, AES256_KEY_LEN, AES_GCM_NONCE_LEN};
 use crate::error::{KanaError, Result};
@@ -69,6 +72,60 @@ impl CryptoProvider for SoftwareCrypto {
                 },
             )
             .map_err(|_| KanaError::Crypto("aes256-gcm open failed".into()))
+    }
+
+    fn aes_gcm_seal(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
+        let payload = Payload {
+            msg: plaintext,
+            aad,
+        };
+        let nonce = Nonce::from_slice(nonce);
+        match key.len() {
+            16 => Aes128Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-128 key"))?
+                .encrypt(nonce, payload),
+            24 => Aes192Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-192 key"))?
+                .encrypt(nonce, payload),
+            32 => Aes256Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-256 key"))?
+                .encrypt(nonce, payload),
+            _ => return Err(KanaError::InvalidInput("unsupported AES key length")),
+        }
+        .map_err(|_| KanaError::Crypto("aes-gcm seal failed".into()))
+    }
+
+    fn aes_gcm_open(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>> {
+        let payload = Payload {
+            msg: ciphertext,
+            aad,
+        };
+        let nonce = Nonce::from_slice(nonce);
+        match key.len() {
+            16 => Aes128Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-128 key"))?
+                .decrypt(nonce, payload),
+            24 => Aes192Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-192 key"))?
+                .decrypt(nonce, payload),
+            32 => Aes256Gcm::new_from_slice(key)
+                .map_err(|_| KanaError::InvalidInput("invalid AES-256 key"))?
+                .decrypt(nonce, payload),
+            _ => return Err(KanaError::InvalidInput("unsupported AES key length")),
+        }
+        .map_err(|_| KanaError::Crypto("aes-gcm open failed".into()))
     }
 }
 

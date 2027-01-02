@@ -1,0 +1,3217 @@
+diff --git a/arch/arm/configs/vanicho_defconfig b/arch/arm/configs/vanicho_defconfig
+index 0d36a71f66e2..dbe9210e7cc0 100644
+--- a/arch/arm/configs/vanicho_defconfig
++++ b/arch/arm/configs/vanicho_defconfig
+@@ -4317,6 +4317,11 @@ CONFIG_MISC_FILESYSTEMS=y
+ # CONFIG_AFFS_FS is not set
+ CONFIG_ECRYPT_FS=y
+ # CONFIG_ECRYPT_FS_MESSAGING is not set
++# CONFIG_WTL_ENCRYPTION_FILTER is not set
++# CONFIG_ECRYPTFS_FEK_INTEGRITY is not set
++CONFIG_SDP=y
++# CONFIG_SDP_KEY_DUMP is not set
++CONFIG_DLP=y
+ # CONFIG_HFS_FS is not set
+ # CONFIG_HFSPLUS_FS is not set
+ # CONFIG_BEFS_FS is not set
+diff --git a/fs/ecryptfs/Kconfig b/fs/ecryptfs/Kconfig
+index 434aa313f077..6ce041d0caac 100644
+--- a/fs/ecryptfs/Kconfig
++++ b/fs/ecryptfs/Kconfig
+@@ -4,6 +4,7 @@ config ECRYPT_FS
+ 	select CRYPTO_ECB
+ 	select CRYPTO_CBC
+ 	select CRYPTO_MD5
++	select CRYPTO_SHA256
+ 	help
+ 	  Encrypted filesystem that operates on the VFS layer.  See
+ 	  <file:Documentation/filesystems/ecryptfs.txt> to learn more about
+@@ -20,3 +21,36 @@ config ECRYPT_FS_MESSAGING
+ 	  Enables the /dev/ecryptfs entry for use by ecryptfsd. This allows
+ 	  for userspace to wrap/unwrap file encryption keys by other
+ 	  backends, like OpenSSL.
++
++config WTL_ENCRYPTION_FILTER
++	bool "Enables filtering for some files not to encrypt on eCryptfs"
++	default n
++	depends on ECRYPT_FS
++	help
++	Modification of encrypted filesystem for SD card encryption
++
++config ECRYPTFS_FEK_INTEGRITY
++	bool "Enable check integrity of FEK(File encrypiton key) via HMAC"
++	default n
++	depends on ECRYPT_FS
++	help
++	MDFPP requirements: During file decryption of ecrypts, it should check integrity of FEK(File encrypiton key) via HMAC as per
++
++config SDP
++	bool "Enables SDP"
++	default n
++	depends on ECRYPT_FS
++	help
++	Sensitive Data Protection
++
++config SDP_KEY_DUMP
++	bool "SDP KEY DUMP"
++	default n
++	
++config DLP
++	bool "Enables DLP"
++	default n
++	depends on SDP
++	help
++	Data Loss Prevention	
++
+diff --git a/fs/ecryptfs/Makefile b/fs/ecryptfs/Makefile
+index c29cdd20d08a..39da1464ab23 100644
+--- a/fs/ecryptfs/Makefile
++++ b/fs/ecryptfs/Makefile
+@@ -3,6 +3,7 @@
+ #
+ 
+ obj-$(CONFIG_ECRYPT_FS) += ecryptfs.o
++obj-$(CONFIG_SDP) += ecryptfs_dek.o mm.o ecryptfs_sdp_chamber.o
+ 
+ ecryptfs-y := dentry.o file.o inode.o main.o super.o mmap.o read_write.o events.o \
+ 	      crypto.o keystore.o kthread.o debug.o
+diff --git a/fs/ecryptfs/crypto.c b/fs/ecryptfs/crypto.c
+index 2d0be834b7c9..0b6c9da5e012 100644
+--- a/fs/ecryptfs/crypto.c
++++ b/fs/ecryptfs/crypto.c
+@@ -36,11 +36,92 @@
+ #include <linux/slab.h>
+ #include <asm/unaligned.h>
+ #include <linux/ecryptfs.h>
++#ifdef CONFIG_CRYPTO_FIPS
++#include <crypto/rng.h>
++#define SEED_LEN 32
++#endif
++
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_SDP
++#include "ecryptfs_dek.h"
++#endif
++
+ #define DECRYPT		0
+ #define ENCRYPT		1
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++/**
++ * crypto_cc_rng_get_bytes
++ * @data: Buffer to get random bytes
++ * @len: the lengh of random bytes
++ */
++static void crypto_cc_rng_get_bytes(u8 *data, unsigned int len)
++{
++	struct crypto_rng *rng = NULL;
++	char *seed = NULL;
++	int read_bytes = 0;
++	int get_bytes = 0;
++	int trialcount = 10;
++	int ret = 0;
++	struct file *filp = NULL;
++	mm_segment_t oldfs;
++
++	seed = kmalloc(SEED_LEN, GFP_KERNEL);
++	if (!seed) {
++		ecryptfs_printk(KERN_ERR, "Failed to get memory space for seed\n");
++		goto err_out;
++	}
++
++	filp = filp_open("/dev/random", O_RDONLY, 0);
++	if (IS_ERR(filp)) {
++		ecryptfs_printk(KERN_ERR, "Failed to open /dev/random\n");
++		goto err_out;
++	}
++
++	oldfs = get_fs();
++	set_fs(KERNEL_DS);
++	memset((void *)seed, 0, SEED_LEN);
++
++	while (trialcount > 0) {
++                if ((get_bytes = (int)filp->f_op->read(filp, &(seed[read_bytes]), SEED_LEN-read_bytes, &filp->f_pos)) > 0)
++			read_bytes += get_bytes;
++		if (read_bytes != SEED_LEN)
++			trialcount--;
++		else
++			break;
++	}
++	set_fs(oldfs);
++
++	if (read_bytes != SEED_LEN) {
++		ecryptfs_printk(KERN_ERR, "Failed to get enough random bytes (read=%d/request=%d)\n", read_bytes, SEED_LEN);
++		goto err_out;
++	}
++
++	rng = crypto_alloc_rng("stdrng", 0, 0);
++	if (IS_ERR(rng)) {
++		ecryptfs_printk(KERN_ERR, "RNG allocateion fail \t Not Available: %ld\n", PTR_ERR(rng));
++		goto err_out;
++	}
++
++	ret = crypto_rng_reset(rng, seed, SEED_LEN);
++	if (ret < 0) {
++ 		ecryptfs_printk(KERN_ERR, "rng reset fail (%d)\n", ret);
++	}
++
++	ret = crypto_rng_get_bytes(rng, data, len);
++	if (ret < 0) {
++		ecryptfs_printk(KERN_ERR, "generate_random failed to generate random number (%d)\n", ret);
++	}
++	crypto_free_rng(rng);
++
++err_out :
++	if (seed) kfree(seed);
++	if (filp) filp_close(filp, NULL);
++        return;
++}
++#endif
++
+ /**
+  * ecryptfs_to_hex
+  * @dst: Buffer to take hex character representation of contents of
+@@ -75,6 +156,69 @@ void ecryptfs_from_hex(char *dst, char *src, int dst_size)
+ 	}
+ }
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++/**
++ * ecryptfs_calculate_sha256 - calculates the sha256 of @src
++ * @dst: Pointer to 32 bytes of allocated memory
++ * @crypt_stat: Pointer to crypt_stat struct for the current inode
++ * @src: Data to be sha256'd
++ * @len: Length of @src
++ *
++ * Uses the allocated crypto context that crypt_stat references to
++ * generate the SHA256 sum of the contents of src.
++ */
++static int ecryptfs_calculate_sha256(char *dst,
++				  struct ecryptfs_crypt_stat *crypt_stat,
++				  char *src, int len)
++{
++	struct scatterlist sg;
++	struct hash_desc desc = {
++		.tfm = crypt_stat->hash_tfm,
++		.flags = CRYPTO_TFM_REQ_MAY_SLEEP
++	};
++	int rc = 0;
++
++	mutex_lock(&crypt_stat->cs_hash_tfm_mutex);
++	sg_init_one(&sg, (u8 *)src, len);
++	if (!desc.tfm) {
++		desc.tfm = crypto_alloc_hash(ECRYPTFS_SHA256_HASH, 0,
++					     CRYPTO_ALG_ASYNC);
++		if (IS_ERR(desc.tfm)) {
++			rc = PTR_ERR(desc.tfm);
++			ecryptfs_printk(KERN_ERR, "Error attempting to "
++					"allocate crypto context; rc = [%d]\n",
++					rc);
++			goto out;
++		}
++		crypt_stat->hash_tfm = desc.tfm;
++	}
++	rc = crypto_hash_init(&desc);
++	if (rc) {
++		printk(KERN_ERR
++		       "%s: Error initializing crypto hash; rc = [%d]\n",
++		       __func__, rc);
++		goto out;
++	}
++	rc = crypto_hash_update(&desc, &sg, len);
++	if (rc) {
++		printk(KERN_ERR
++		       "%s: Error updating crypto hash; rc = [%d]\n",
++		       __func__, rc);
++		goto out;
++	}
++	rc = crypto_hash_final(&desc, dst);
++	if (rc) {
++		printk(KERN_ERR
++		       "%s: Error finalizing crypto hash; rc = [%d]\n",
++		       __func__, rc);
++		goto out;
++	}
++out:
++	mutex_unlock(&crypt_stat->cs_hash_tfm_mutex);
++	return rc;
++}
++#endif
++
+ /**
+  * ecryptfs_calculate_md5 - calculates the md5 of @src
+  * @dst: Pointer to 16 bytes of allocated memory
+@@ -173,7 +317,11 @@ int ecryptfs_derive_iv(char *iv, struct ecryptfs_crypt_stat *crypt_stat,
+ 		       loff_t offset)
+ {
+ 	int rc = 0;
++#ifdef CONFIG_CRYPTO_FIPS
++	char dst[SHA256_HASH_SIZE];
++#else
+ 	char dst[MD5_DIGEST_SIZE];
++#endif
+ 	char src[ECRYPTFS_MAX_IV_BYTES + 16];
+ 
+ 	if (unlikely(ecryptfs_verbosity > 0)) {
+@@ -191,8 +339,12 @@ int ecryptfs_derive_iv(char *iv, struct ecryptfs_crypt_stat *crypt_stat,
+ 		ecryptfs_printk(KERN_DEBUG, "source:\n");
+ 		ecryptfs_dump_hex(src, (crypt_stat->iv_bytes + 16));
+ 	}
+-	rc = ecryptfs_calculate_md5(dst, crypt_stat, src,
+-				    (crypt_stat->iv_bytes + 16));
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		rc = ecryptfs_calculate_sha256(dst, crypt_stat, src, (crypt_stat->iv_bytes + 16));
++	else
++#endif
++		rc = ecryptfs_calculate_md5(dst, crypt_stat, src, (crypt_stat->iv_bytes + 16));
+ 	if (rc) {
+ 		ecryptfs_printk(KERN_WARNING, "Error attempting to compute "
+ 				"MD5 while generating IV for a page\n");
+@@ -520,11 +672,35 @@ int ecryptfs_encrypt_page(struct page *page)
+ 	bool is_hw_crypt;
+ 	bool is_cipher_supported;
+ 
+-
+ 	ecryptfs_inode = page->mapping->host;
+ 	crypt_stat =
+ 		&(ecryptfs_inode_to_private(ecryptfs_inode)->crypt_stat);
+ 	BUG_ON(!(crypt_stat->flags & ECRYPTFS_ENCRYPTED));
++#ifdef CONFIG_SDP
++	if (!(crypt_stat->flags & ECRYPTFS_KEY_SET) ||
++			!(crypt_stat->flags & ECRYPTFS_KEY_VALID)) {
++		if((crypt_stat->flags & ECRYPTFS_DEK_SDP_ENABLED) &&
++			(crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++			rc = ecryptfs_get_sdp_dek(crypt_stat);
++			if (rc) {
++				ecryptfs_printk(KERN_ERR, "%s Get SDP key failed\n", __func__);
++				goto out;
++			}
++			rc = ecryptfs_compute_root_iv(crypt_stat);
++			if (rc) {
++				ecryptfs_printk(KERN_ERR, "Error computing "
++						"the root IV\n");
++				goto out;
++			}
++		}
++	}
++#if ECRYPTFS_DEK_DEBUG
++	ecryptfs_printk(KERN_ERR, "\tKEY [%zd]:\n", crypt_stat->key_size);
++	ecryptfs_dump_hex(crypt_stat->key, crypt_stat->key_size);
++	ecryptfs_printk(KERN_ERR, "\tIV [%d]:\n", ECRYPTFS_MAX_IV_BYTES);
++	ecryptfs_dump_hex(crypt_stat->root_iv, ECRYPTFS_MAX_IV_BYTES);
++#endif
++#endif
+ 
+ 	init_ecryption_parameters(&is_hw_crypt,
+ 		&is_cipher_supported, crypt_stat);
+@@ -627,6 +803,32 @@ int ecryptfs_decrypt_page(struct page *page)
+ 		&(ecryptfs_inode_to_private(ecryptfs_inode)->crypt_stat);
+ 	BUG_ON(!(crypt_stat->flags & ECRYPTFS_ENCRYPTED));
+ 
++#ifdef CONFIG_SDP
++	if (!(crypt_stat->flags & ECRYPTFS_KEY_SET) ||
++			!(crypt_stat->flags & ECRYPTFS_KEY_VALID)) {
++		if((crypt_stat->flags & ECRYPTFS_DEK_SDP_ENABLED) &&
++			(crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++			rc = ecryptfs_get_sdp_dek(crypt_stat);
++			if (rc) {
++				ecryptfs_printk(KERN_ERR, "%s Get SDP key failed\n", __func__);
++				goto out;
++			}
++			rc = ecryptfs_compute_root_iv(crypt_stat);
++			if (rc) {
++				ecryptfs_printk(KERN_ERR, "Error computing "
++						"the root IV\n");
++				goto out;
++			}
++		}
++	}
++#if ECRYPTFS_DEK_DEBUG
++	ecryptfs_printk(KERN_ERR, "\tKEY [%zd]:\n", crypt_stat->key_size);
++	ecryptfs_dump_hex(crypt_stat->key, crypt_stat->key_size);
++	ecryptfs_printk(KERN_ERR, "\tIV [%d]:\n", ECRYPTFS_MAX_IV_BYTES);
++	ecryptfs_dump_hex(crypt_stat->root_iv, ECRYPTFS_MAX_IV_BYTES);
++#endif
++#endif
++
+ 	lower_offset = lower_offset_for_page(crypt_stat, page);
+ 	page_virt = kmap(page);
+ 	rc = ecryptfs_read_lower(page_virt, lower_offset, PAGE_CACHE_SIZE,
+@@ -765,7 +967,11 @@ void ecryptfs_set_default_sizes(struct ecryptfs_crypt_stat *crypt_stat)
+ int ecryptfs_compute_root_iv(struct ecryptfs_crypt_stat *crypt_stat)
+ {
+ 	int rc = 0;
++#ifdef CONFIG_CRYPTO_FIPS
++	char dst[SHA256_HASH_SIZE];
++#else
+ 	char dst[MD5_DIGEST_SIZE];
++#endif
+ 
+ 	BUG_ON(crypt_stat->iv_bytes > MD5_DIGEST_SIZE);
+ 	BUG_ON(crypt_stat->iv_bytes <= 0);
+@@ -775,8 +981,15 @@ int ecryptfs_compute_root_iv(struct ecryptfs_crypt_stat *crypt_stat)
+ 				"cannot generate root IV\n");
+ 		goto out;
+ 	}
+-	rc = ecryptfs_calculate_md5(dst, crypt_stat, crypt_stat->key,
+-			ecryptfs_get_key_size_to_enc_data(crypt_stat));
++
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		rc = ecryptfs_calculate_sha256(dst, crypt_stat, crypt_stat->key,
++				ecryptfs_get_key_size_to_enc_data(crypt_stat));
++	else
++#endif
++		rc = ecryptfs_calculate_md5(dst, crypt_stat, crypt_stat->key,
++				ecryptfs_get_key_size_to_enc_data(crypt_stat));
+ 	if (rc) {
+ 		ecryptfs_printk(KERN_WARNING, "Error attempting to compute "
+ 				"MD5 while generating root IV\n");
+@@ -793,7 +1006,11 @@ out:
+ 
+ static void ecryptfs_generate_new_key(struct ecryptfs_crypt_stat *crypt_stat)
+ {
++#ifdef CONFIG_CRYPTO_FIPS
++	crypto_cc_rng_get_bytes(crypt_stat->key, crypt_stat->key_size);
++#else
+ 	get_random_bytes(crypt_stat->key, crypt_stat->key_size);
++#endif
+ 	crypt_stat->flags |= ECRYPTFS_KEY_VALID;
+ 	ecryptfs_compute_root_iv(crypt_stat);
+ 	if (unlikely(ecryptfs_verbosity > 0)) {
+@@ -818,7 +1035,11 @@ static int ecryptfs_generate_new_salt(struct ecryptfs_crypt_stat *crypt_stat)
+ 		return -EINVAL;
+ 	}
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++	crypto_cc_rng_get_bytes(crypt_stat->key + crypt_stat->key_size, salt_size);
++#else
+ 	get_random_bytes(crypt_stat->key + crypt_stat->key_size, salt_size);
++#endif
+ 	if (unlikely(ecryptfs_verbosity > 0)) {
+ 		ecryptfs_printk(KERN_DEBUG, "Generated new session salt:\n");
+ 		ecryptfs_dump_hex(crypt_stat->key + crypt_stat->key_size,
+@@ -853,6 +1074,10 @@ static void ecryptfs_copy_mount_wide_flags_to_inode_flags(
+ 			 & ECRYPTFS_GLOBAL_ENCFN_USE_FEK)
+ 			crypt_stat->flags |= ECRYPTFS_ENCFN_USE_FEK;
+ 	}
++#ifdef CONFIG_SDP
++    if (mount_crypt_stat->flags & ECRYPTFS_MOUNT_SDP_ENABLED)
++        crypt_stat->flags |= ECRYPTFS_DEK_SDP_ENABLED;
++#endif
+ }
+ 
+ static int ecryptfs_copy_mount_wide_sigs_to_inode_sigs(
+@@ -902,6 +1127,12 @@ static void ecryptfs_set_default_crypt_stat_vals(
+ 	crypt_stat->flags &= ~(ECRYPTFS_KEY_VALID);
+ 	crypt_stat->file_version = ECRYPTFS_FILE_VERSION;
+ 	crypt_stat->mount_crypt_stat = mount_crypt_stat;
++#ifdef CONFIG_SDP
++	crypt_stat->engine_id = -1;
++#endif
++#ifdef CONFIG_DLP
++	memset(&crypt_stat->expiry, 0, sizeof(struct knox_dlp_data));
++#endif
+ }
+ 
+ /**
+@@ -997,7 +1228,17 @@ static struct ecryptfs_flag_map_elem ecryptfs_flag_map[] = {
+ 	{0x00000001, ECRYPTFS_ENABLE_HMAC},
+ 	{0x00000002, ECRYPTFS_ENCRYPTED},
+ 	{0x00000004, ECRYPTFS_METADATA_IN_XATTR},
+-	{0x00000008, ECRYPTFS_ENCRYPT_FILENAMES}
++#ifdef CONFIG_SDP
++	{0x00000008, ECRYPTFS_ENCRYPT_FILENAMES},
++	{0x00100000, ECRYPTFS_DEK_SDP_ENABLED},
++ 	{0x00200000, ECRYPTFS_DEK_IS_SENSITIVE},
++	{0x00400000, ECRYPTFS_DEK_MULTI_ENGINE},
++#else
++	{0x00000008, ECRYPTFS_ENCRYPT_FILENAMES},
++#endif
++#ifdef CONFIG_DLP
++	{0x00080000, ECRYPTFS_DLP_ENABLED},
++#endif
+ };
+ 
+ /**
+@@ -1038,8 +1279,11 @@ static int ecryptfs_process_flags(struct ecryptfs_crypt_stat *crypt_stat,
+ static void write_ecryptfs_marker(char *page_virt, size_t *written)
+ {
+ 	u32 m_1, m_2;
+-
++#ifdef CONFIG_CRYPTO_FIPS
++	crypto_cc_rng_get_bytes(&m_1, (MAGIC_ECRYPTFS_MARKER_SIZE_BYTES / 2));
++#else
+ 	get_random_bytes(&m_1, (MAGIC_ECRYPTFS_MARKER_SIZE_BYTES / 2));
++#endif
+ 	m_2 = (m_1 ^ MAGIC_ECRYPTFS_MARKER);
+ 	put_unaligned_be32(m_1, page_virt);
+ 	page_virt += (MAGIC_ECRYPTFS_MARKER_SIZE_BYTES / 2);
+@@ -1239,6 +1483,9 @@ static int ecryptfs_write_headers_virt(char *page_virt, size_t max,
+ 	size_t written;
+ 	size_t offset;
+ 
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	crypt_stat->flags |= ECRYPTFS_ENABLE_HMAC;
++#endif
+ 	offset = ECRYPTFS_FILE_SIZE_BYTES;
+ 	write_ecryptfs_marker((page_virt + offset), &written);
+ 	offset += written;
+@@ -1254,6 +1501,9 @@ static int ecryptfs_write_headers_virt(char *page_virt, size_t max,
+ 	if (rc)
+ 		ecryptfs_printk(KERN_WARNING, "Error generating key packet "
+ 				"set; rc = [%d]\n", rc);
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	memcpy((page_virt + HASH_OFFSET), crypt_stat->hash, FEK_HASH_SIZE);
++#endif
+ 	if (size) {
+ 		offset += written;
+ 		*size = offset;
+@@ -1335,6 +1585,18 @@ int ecryptfs_write_metadata(struct dentry *ecryptfs_dentry,
+ 		rc = -EINVAL;
+ 		goto out;
+ 	}
++#ifdef CONFIG_SDP
++#if ECRYPTFS_DEK_DEBUG
++	ecryptfs_printk(KERN_INFO, "name is [%s], flag is %d\n",
++			ecryptfs_dentry->d_name.name, crypt_stat->flags);
++	if (crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE) {
++		ecryptfs_printk(KERN_INFO, "is sensitive\n");
++	}
++	else{
++		ecryptfs_printk(KERN_INFO, "is protected\n");
++	}
++#endif
++#endif
+ 	virt_len = crypt_stat->metadata_size;
+ 	order = get_order(virt_len);
+ 	/* Released in this function */
+@@ -1484,6 +1746,11 @@ static int ecryptfs_read_headers_virt(char *page_virt,
+ 		offset += bytes_read;
+ 	} else
+ 		set_default_header_data(crypt_stat);
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	if(crypt_stat->flags & ECRYPTFS_ENABLE_HMAC) {
++		memcpy(crypt_stat->hash, (page_virt + HASH_OFFSET), FEK_HASH_SIZE);
++	}
++#endif
+ 	rc = ecryptfs_parse_packet_set(crypt_stat, (page_virt + offset),
+ 				       ecryptfs_dentry);
+ out:
+@@ -1589,6 +1856,14 @@ int ecryptfs_read_metadata(struct dentry *ecryptfs_dentry)
+ 		rc = ecryptfs_read_headers_virt(page_virt, crypt_stat,
+ 						ecryptfs_dentry,
+ 						ECRYPTFS_VALIDATE_HEADER_SIZE);
++#ifdef CONFIG_SDP
++	if ((rc) && crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)
++		/*
++		 * metadata is not in the file header, SDP sensitive file.
++		 * Don't check xattr region. we don't put info there.
++		 */
++		goto out;
++#endif
+ 	if (rc) {
+ 		/* metadata is not in the file header, so try xattrs */
+ 		memset(page_virt, 0, PAGE_CACHE_SIZE);
+@@ -1622,6 +1897,23 @@ int ecryptfs_read_metadata(struct dentry *ecryptfs_dentry)
+ 			rc = -EINVAL;
+ 		}
+ 	}
++#ifdef CONFIG_SDP
++#if ECRYPTFS_DEK_DEBUG
++	ecryptfs_printk(KERN_INFO, "name is [%s], flag is %d\n",
++			ecryptfs_dentry->d_name.name, crypt_stat->flags);
++	if (crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE) {
++		ecryptfs_printk(KERN_INFO, "dek_file_type is sensitive, enc type=%d\n",
++				crypt_stat->sdp_dek.type);
++		if (ecryptfs_is_persona_locked(crypt_stat->engine_id)) {
++			ecryptfs_printk(KERN_INFO, "persona is locked, rc=%d\n", rc);
++		} else {
++			ecryptfs_printk(KERN_INFO, "persona is unlocked, rc=%d\n", rc);
++		}
++	} else {
++		ecryptfs_printk(KERN_INFO, "dek_file_type is protected\n");
++	}
++#endif
++#endif
+ out:
+ 	if (page_virt) {
+ 		memset(page_virt, 0, PAGE_CACHE_SIZE);
+@@ -1732,9 +2024,15 @@ out:
+  * should be released by other functions, such as on a superblock put
+  * event, regardless of whether this function succeeds for fails.
+  */
++#ifdef CONFIG_CRYPTO_FIPS
++static int
++ecryptfs_process_key_cipher(struct crypto_blkcipher **key_tfm,
++			    char *cipher_name, size_t *key_size, u32 mount_flags)
++#else
+ static int
+ ecryptfs_process_key_cipher(struct crypto_blkcipher **key_tfm,
+ 			    char *cipher_name, size_t *key_size)
++#endif
+ {
+ 	char dummy_key[ECRYPTFS_MAX_KEY_BYTES];
+ 	char *full_alg_name = NULL;
+@@ -1747,7 +2045,14 @@ ecryptfs_process_key_cipher(struct crypto_blkcipher **key_tfm,
+ 		      "allowable is [%d]\n", *key_size, ECRYPTFS_MAX_KEY_BYTES);
+ 		goto out;
+ 	}
+-	rc = ecryptfs_crypto_api_algify_cipher_name(&full_alg_name, cipher_name,
++
++#ifdef CONFIG_CRYPTO_FIPS
++	if (mount_flags & ECRYPTFS_ENABLE_CC)
++		rc = ecryptfs_crypto_api_algify_cipher_name(&full_alg_name, cipher_name,
++						    "cbc");
++	else
++#endif
++		rc = ecryptfs_crypto_api_algify_cipher_name(&full_alg_name, cipher_name,
+ 						    "ecb");
+ 	if (rc)
+ 		goto out;
+@@ -1764,7 +2069,11 @@ ecryptfs_process_key_cipher(struct crypto_blkcipher **key_tfm,
+ 
+ 		*key_size = alg->max_keysize;
+ 	}
++#ifdef CONFIG_CRYPTO_FIPS
++	crypto_cc_rng_get_bytes(dummy_key, *key_size);
++#else
+ 	get_random_bytes(dummy_key, *key_size);
++#endif
+ 	rc = crypto_blkcipher_setkey(*key_tfm, dummy_key, *key_size);
+ 	if (rc) {
+ 		printk(KERN_ERR "Error attempting to set key of size [%zd] for "
+@@ -1810,9 +2119,15 @@ int ecryptfs_destroy_crypto(void)
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++int
++ecryptfs_add_new_key_tfm(struct ecryptfs_key_tfm **key_tfm, char *cipher_name,
++			 size_t key_size, u32 mount_flags)
++#else
+ int
+ ecryptfs_add_new_key_tfm(struct ecryptfs_key_tfm **key_tfm, char *cipher_name,
+ 			 size_t key_size)
++#endif
+ {
+ 	struct ecryptfs_key_tfm *tmp_tfm;
+ 	int rc = 0;
+@@ -1833,9 +2148,22 @@ ecryptfs_add_new_key_tfm(struct ecryptfs_key_tfm **key_tfm, char *cipher_name,
+ 		ECRYPTFS_MAX_CIPHER_NAME_SIZE);
+ 	tmp_tfm->cipher_name[ECRYPTFS_MAX_CIPHER_NAME_SIZE] = '\0';
+ 	tmp_tfm->key_size = key_size;
++#ifdef CONFIG_CRYPTO_FIPS
++	if (mount_flags & ECRYPTFS_ENABLE_CC) {
++		strncpy(tmp_tfm->cipher_mode, ECRYPTFS_AES_CBC_MODE, ECRYPTFS_MAX_CIPHER_MODE_SIZE+1);
++	} else {
++		strncpy(tmp_tfm->cipher_mode, ECRYPTFS_AES_ECB_MODE, ECRYPTFS_MAX_CIPHER_MODE_SIZE+1);
++	}
++
++	rc = ecryptfs_process_key_cipher(&tmp_tfm->key_tfm,
++					 tmp_tfm->cipher_name,
++					 &tmp_tfm->key_size,
++					 mount_flags);
++#else
+ 	rc = ecryptfs_process_key_cipher(&tmp_tfm->key_tfm,
+ 					 tmp_tfm->cipher_name,
+ 					 &tmp_tfm->key_size);
++#endif
+ 	if (rc) {
+ 		printk(KERN_ERR "Error attempting to initialize key TFM "
+ 		       "cipher with name = [%s]; rc = [%d]\n",
+@@ -1860,18 +2188,31 @@ out:
+  * Returns 1 if found, with @key_tfm set
+  * Returns 0 if not found, with @key_tfm set to NULL
+  */
++#ifdef CONFIG_CRYPTO_FIPS
++int ecryptfs_tfm_exists(char *cipher_name, char *cipher_mode, struct ecryptfs_key_tfm **key_tfm)
++#else
+ int ecryptfs_tfm_exists(char *cipher_name, struct ecryptfs_key_tfm **key_tfm)
++#endif
+ {
+ 	struct ecryptfs_key_tfm *tmp_key_tfm;
+ 
+ 	BUG_ON(!mutex_is_locked(&key_tfm_list_mutex));
+ 
+ 	list_for_each_entry(tmp_key_tfm, &key_tfm_list, key_tfm_list) {
++#ifdef CONFIG_CRYPTO_FIPS
++		if (strcmp(tmp_key_tfm->cipher_name, cipher_name) == 0 &&
++			(strcmp(tmp_key_tfm->cipher_mode, cipher_mode) == 0)) {
++			if (key_tfm)
++				(*key_tfm) = tmp_key_tfm;
++			return 1;
++		}
++#else
+ 		if (strcmp(tmp_key_tfm->cipher_name, cipher_name) == 0) {
+ 			if (key_tfm)
+ 				(*key_tfm) = tmp_key_tfm;
+ 			return 1;
+ 		}
++#endif
+ 	}
+ 	if (key_tfm)
+ 		(*key_tfm) = NULL;
+@@ -1889,17 +2230,42 @@ int ecryptfs_tfm_exists(char *cipher_name, struct ecryptfs_key_tfm **key_tfm)
+  * Searches for cached item first, and creates new if not found.
+  * Returns 0 on success, non-zero if adding new cipher failed
+  */
++#ifdef CONFIG_CRYPTO_FIPS
++int ecryptfs_get_tfm_and_mutex_for_cipher_name(struct crypto_blkcipher **tfm,
++					       struct mutex **tfm_mutex,
++					       char *cipher_name, u32 mount_flags)
++#else
+ int ecryptfs_get_tfm_and_mutex_for_cipher_name(struct crypto_blkcipher **tfm,
+ 					       struct mutex **tfm_mutex,
+ 					       char *cipher_name)
++#endif
+ {
+ 	struct ecryptfs_key_tfm *key_tfm;
+ 	int rc = 0;
++#ifdef CONFIG_CRYPTO_FIPS
++	char cipher_mode[ECRYPTFS_MAX_CIPHER_MODE_SIZE+1] = {0,};
++#endif
+ 
+ 	(*tfm) = NULL;
+ 	(*tfm_mutex) = NULL;
+ 
+ 	mutex_lock(&key_tfm_list_mutex);
++#ifdef CONFIG_CRYPTO_FIPS
++    if (mount_flags & ECRYPTFS_ENABLE_CC) {
++		strncpy(cipher_mode, ECRYPTFS_AES_CBC_MODE, ECRYPTFS_MAX_CIPHER_MODE_SIZE+1);
++	} else {
++		strncpy(cipher_mode, ECRYPTFS_AES_ECB_MODE, ECRYPTFS_MAX_CIPHER_MODE_SIZE+1);
++	}
++
++	if (!ecryptfs_tfm_exists(cipher_name, cipher_mode, &key_tfm)) {
++		rc = ecryptfs_add_new_key_tfm(&key_tfm, cipher_name, 0, mount_flags);
++		if (rc) {
++			printk(KERN_ERR "Error adding new key_tfm to list; "
++					"rc = [%d]\n", rc);
++			goto out;
++		}
++	}
++#else
+ 	if (!ecryptfs_tfm_exists(cipher_name, &key_tfm)) {
+ 		rc = ecryptfs_add_new_key_tfm(&key_tfm, cipher_name, 0);
+ 		if (rc) {
+@@ -1908,6 +2274,7 @@ int ecryptfs_get_tfm_and_mutex_for_cipher_name(struct crypto_blkcipher **tfm,
+ 			goto out;
+ 		}
+ 	}
++#endif
+ 	(*tfm) = key_tfm->key_tfm;
+ 	(*tfm_mutex) = &key_tfm->key_tfm_mutex;
+ out:
+@@ -2272,8 +2639,13 @@ int ecryptfs_set_f_namelen(long *namelen, long lower_namelen,
+ 		return 0;
+ 	}
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
++			mount_crypt_stat->global_default_fn_cipher_name, mount_crypt_stat->flags);
++#else
+ 	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
+ 			mount_crypt_stat->global_default_fn_cipher_name);
++#endif
+ 	if (unlikely(rc)) {
+ 		(*namelen) = 0;
+ 		return rc;
+diff --git a/fs/ecryptfs/debug.c b/fs/ecryptfs/debug.c
+index 0556af1adfb7..b8847b5bedca 100644
+--- a/fs/ecryptfs/debug.c
++++ b/fs/ecryptfs/debug.c
+@@ -95,6 +95,7 @@ void ecryptfs_dump_auth_tok(struct ecryptfs_auth_tok *auth_tok)
+  *
+  * Dump hexadecimal representation of char array
+  */
++#ifndef CONFIG_SDP
+ void ecryptfs_dump_hex(char *data, int bytes)
+ {
+ 	int i = 0;
+@@ -118,6 +119,11 @@ void ecryptfs_dump_hex(char *data, int bytes)
+ 	if (add_newline)
+ 		printk("\n");
+ }
++#else
++void ecryptfs_dump_hex(char *data, int bytes)
++{
++}
++#endif
+ 
+ void ecryptfs_dump_salt_hex(char *data, int key_size,
+ 		const struct ecryptfs_crypt_stat *crypt_stat)
+diff --git a/fs/ecryptfs/ecryptfs_kernel.h b/fs/ecryptfs/ecryptfs_kernel.h
+index a70586745bdc..742b2eca83fc 100644
+--- a/fs/ecryptfs/ecryptfs_kernel.h
++++ b/fs/ecryptfs/ecryptfs_kernel.h
+@@ -40,6 +40,27 @@
+ #include <linux/ecryptfs.h>
+ #include <linux/crypto.h>
+ 
++#ifdef CONFIG_SDP
++#include <sdp/dek_common.h>
++#include <linux/list.h>
++#include <linux/spinlock.h>
++#endif
++#ifdef CONFIG_DLP
++#include "ecryptfs_dlp.h"
++#endif
++
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#define HASH_OFFSET 512
++#define FEK_HASH_SIZE 32
++#endif
++
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++#define ENC_NAME_FILTER_MAX_INSTANCE 5
++#define ENC_NAME_FILTER_MAX_LEN (256*5)
++#define ENC_EXT_FILTER_MAX_INSTANCE 60
++#define ENC_EXT_FILTER_MAX_LEN 16
++#endif
++
+ #define ECRYPTFS_DEFAULT_IV_BYTES 16
+ #define ECRYPTFS_DEFAULT_EXTENT_SIZE 4096
+ #define ECRYPTFS_MINIMUM_HEADER_EXTENT_SIZE 8192
+@@ -50,6 +71,13 @@
+ #define ECRYPTFS_MAX_NUM_USERS 32768
+ #define ECRYPTFS_XATTR_NAME "user.ecryptfs"
+ 
++#define ECRYPTFS_BASE_PATH_SIZE 1024
++#define ECRYPTFS_LABEL_SIZE 1024
++
++#ifdef CONFIG_SDP
++#define PKG_NAME_SIZE 16
++#endif
++
+ void ecryptfs_dump_auth_tok(struct ecryptfs_auth_tok *auth_tok);
+ extern void ecryptfs_to_hex(char *dst, char *src, size_t src_size);
+ extern void ecryptfs_from_hex(char *dst, char *src, int dst_size);
+@@ -132,6 +160,11 @@ ecryptfs_get_key_payload_data(struct key *key)
+ 	return (struct ecryptfs_auth_tok *)ukp->data;
+ }
+ 
++#ifdef CONFIG_CRYPTO_FIPS
++#define ECRYPTFS_MAX_CIPHER_MODE_SIZE 3
++#define ECRYPTFS_AES_CBC_MODE "cbc"
++#define ECRYPTFS_AES_ECB_MODE "ecb"
++#endif
+ #define ECRYPTFS_MAX_KEYSET_SIZE 1024
+ #define ECRYPTFS_MAX_CIPHER_NAME_SIZE 32
+ #define ECRYPTFS_MAX_NUM_ENC_KEYS 64
+@@ -145,9 +178,13 @@ ecryptfs_get_key_payload_data(struct key *key)
+ #define ECRYPTFS_DEFAULT_CIPHER "aes"
+ #define ECRYPTFS_DEFAULT_KEY_BYTES 16
+ #define ECRYPTFS_DEFAULT_HASH "md5"
++#ifdef CONFIG_CRYPTO_FIPS
++#define ECRYPTFS_SHA256_HASH "sha256"
++#endif
+ #define ECRYPTFS_TAG_70_DIGEST ECRYPTFS_DEFAULT_HASH
+ #define ECRYPTFS_TAG_1_PACKET_TYPE 0x01
+ #define ECRYPTFS_TAG_3_PACKET_TYPE 0x8C
++#define ECRYPTFS_DEK_PACKET_TYPE   0xD0 /* dek ecryptfs packet block */
+ #define ECRYPTFS_TAG_11_PACKET_TYPE 0xED
+ #define ECRYPTFS_TAG_64_PACKET_TYPE 0x40
+ #define ECRYPTFS_TAG_65_PACKET_TYPE 0x41
+@@ -171,6 +208,9 @@ ecryptfs_get_key_payload_data(struct key *key)
+ #define ECRYPTFS_FILENAME_MIN_RANDOM_PREPEND_BYTES 16
+ #define ECRYPTFS_NON_NULL 0x42 /* A reasonable substitute for NULL */
+ #define MD5_DIGEST_SIZE 16
++#ifdef CONFIG_CRYPTO_FIPS
++#define SHA256_HASH_SIZE 32
++#endif
+ #define ECRYPTFS_TAG_70_DIGEST_SIZE MD5_DIGEST_SIZE
+ #define ECRYPTFS_TAG_70_MIN_METADATA_SIZE (1 + ECRYPTFS_MIN_PKT_LEN_SIZE \
+ 					   + ECRYPTFS_SIG_SIZE + 1 + 1)
+@@ -178,8 +218,10 @@ ecryptfs_get_key_payload_data(struct key *key)
+ 					   + ECRYPTFS_SIG_SIZE + 1 + 1)
+ #define ECRYPTFS_FEK_ENCRYPTED_FILENAME_PREFIX "ECRYPTFS_FEK_ENCRYPTED."
+ #define ECRYPTFS_FEK_ENCRYPTED_FILENAME_PREFIX_SIZE 23
+-#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX "ECRYPTFS_FNEK_ENCRYPTED."
+-#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX_SIZE 24
++//#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX "ECRYPTFS_FNEK_ENCRYPTED."
++//#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX_SIZE 24
++#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX "EN."
++#define ECRYPTFS_FNEK_ENCRYPTED_FILENAME_PREFIX_SIZE 3
+ #define ECRYPTFS_ENCRYPTED_DENTRY_NAME_LEN (18 + 1 + 4 + 1 + 32)
+ 
+ #ifdef CONFIG_ECRYPT_FS_MESSAGING
+@@ -234,6 +276,19 @@ struct ecryptfs_crypt_stat {
+ #define ECRYPTFS_ENCFN_USE_FEK        0x00001000
+ #define ECRYPTFS_UNLINK_SIGS          0x00002000
+ #define ECRYPTFS_I_SIZE_INITIALIZED   0x00004000
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++#define ECRYPTFS_ENCRYPTED_OTHER_DEVICE 0x00008000
++#endif
++#ifdef CONFIG_SDP
++#define ECRYPTFS_DEK_SDP_ENABLED      0x00100000
++#define ECRYPTFS_DEK_IS_SENSITIVE     0x00200000
++#define ECRYPTFS_DEK_MULTI_ENGINE     0x00400000 // eCryptfs header contains engine id.
++#define ECRYPTFS_SDP_IS_CHAMBER_DIR   0x02000000
++#endif
++#ifdef CONFIG_DLP
++#define ECRYPTFS_DLP_ENABLED		  0x04000000
++#endif
++
+ 	u32 flags;
+ 	unsigned int file_version;
+ 	size_t iv_bytes;
+@@ -249,12 +304,22 @@ struct ecryptfs_crypt_stat {
+ 	unsigned char cipher[ECRYPTFS_MAX_CIPHER_NAME_SIZE + 1];
+ 	unsigned char key[ECRYPTFS_MAX_KEY_BYTES];
+ 	unsigned char root_iv[ECRYPTFS_MAX_IV_BYTES];
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	unsigned char hash[FEK_HASH_SIZE];
++#endif
+ 	struct list_head keysig_list;
+ 	struct mutex keysig_list_mutex;
+ 	struct mutex cs_tfm_mutex;
+ 	struct mutex cs_hash_tfm_mutex;
+ 	struct mutex cs_mutex;
+ 	unsigned char cipher_mode[ECRYPTFS_MAX_CIPHER_NAME_SIZE + 1];
++#ifdef CONFIG_SDP
++	int engine_id;
++	dek_t sdp_dek;
++#endif
++#ifdef CONFIG_DLP
++	struct knox_dlp_data expiry;
++#endif
+ };
+ 
+ /* inode private data. */
+@@ -325,6 +390,9 @@ struct ecryptfs_key_tfm {
+ 	struct mutex key_tfm_mutex;
+ 	struct list_head key_tfm_list;
+ 	unsigned char cipher_name[ECRYPTFS_MAX_CIPHER_NAME_SIZE + 1];
++#ifdef CONFIG_CRYPTO_FIPS
++	unsigned char cipher_mode[ECRYPTFS_MAX_CIPHER_MODE_SIZE + 1];
++#endif
+ };
+ 
+ extern struct mutex key_tfm_list_mutex;
+@@ -345,6 +413,20 @@ struct ecryptfs_mount_crypt_stat {
+ #define ECRYPTFS_GLOBAL_ENCFN_USE_MOUNT_FNEK   0x00000020
+ #define ECRYPTFS_GLOBAL_ENCFN_USE_FEK          0x00000040
+ #define ECRYPTFS_GLOBAL_MOUNT_AUTH_TOK_ONLY    0x00000080
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++#define ECRYPTFS_ENABLE_FILTERING              0x00000100
++#define ECRYPTFS_ENABLE_NEW_PASSTHROUGH        0x00000200
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++#define ECRYPTFS_ENABLE_CC                     0x00000400
++#endif
++#ifdef CONFIG_SDP
++#define ECRYPTFS_MOUNT_SDP_ENABLED             0x80000000
++#endif
++#ifdef CONFIG_DLP
++#define ECRYPTFS_MOUNT_DLP_ENABLED             0x40000000
++#endif
++
+ 	u32 flags;
+ 	struct list_head global_auth_tok_list;
+ 	struct mutex global_auth_tok_list_mutex;
+@@ -357,6 +439,40 @@ struct ecryptfs_mount_crypt_stat {
+ 	char global_default_fnek_sig[ECRYPTFS_SIG_SIZE_HEX + 1];
+ 	unsigned char global_default_cipher_mode[ECRYPTFS_MAX_CIPHER_NAME_SIZE
+ 							 + 1];
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	int max_name_filter_len;
++	char enc_filter_name[ENC_NAME_FILTER_MAX_INSTANCE]
++				[ENC_NAME_FILTER_MAX_LEN + 1];
++	char enc_filter_ext[ENC_EXT_FILTER_MAX_INSTANCE]
++				[ENC_EXT_FILTER_MAX_LEN + 1];
++#endif
++#ifdef CONFIG_SDP
++	int userid;
++	struct list_head chamber_dir_list;
++	spinlock_t chamber_dir_list_lock;
++
++	int partition_id;
++#endif
++
++};
++
++#define ECRYPTFS_OVERRIDE_ROOT_CRED(saved_cred) \
++	saved_cred = ecryptfs_override_fsids(0, 0); \
++	if (!saved_cred) { return -ENOMEM; }
++
++#define ECRYPTFS_REVERT_CRED(saved_cred)	ecryptfs_revert_fsids(saved_cred)
++
++typedef enum {
++	TYPE_E_NONE,
++	TYPE_E_DEFAULT,
++	TYPE_E_READ,
++	TYPE_E_WRITE,
++} propagate_type_t;
++
++struct ecryptfs_propagate_stat {
++	char base_path[ECRYPTFS_BASE_PATH_SIZE];
++	propagate_type_t propagate_type;
++	char label[ECRYPTFS_LABEL_SIZE];
+ };
+ 
+ /* superblock private data. */
+@@ -364,6 +480,10 @@ struct ecryptfs_sb_info {
+ 	struct super_block *wsi_sb;
+ 	struct ecryptfs_mount_crypt_stat mount_crypt_stat;
+ 	struct backing_dev_info bdi;
++	struct ecryptfs_propagate_stat propagate_stat;
++#ifdef CONFIG_SDP
++	int userid;
++#endif
+ };
+ 
+ /* file private data. */
+@@ -597,6 +717,7 @@ extern const struct inode_operations ecryptfs_main_iops;
+ extern const struct inode_operations ecryptfs_dir_iops;
+ extern const struct inode_operations ecryptfs_symlink_iops;
+ extern const struct super_operations ecryptfs_sops;
++extern const struct super_operations ecryptfs_multimount_sops;
+ extern const struct dentry_operations ecryptfs_dops;
+ extern const struct address_space_operations ecryptfs_aops;
+ extern int ecryptfs_verbosity;
+@@ -670,6 +791,11 @@ int ecryptfs_generate_key_packet_set(char *dest_base,
+ int
+ ecryptfs_parse_packet_set(struct ecryptfs_crypt_stat *crypt_stat,
+ 			  unsigned char *src, struct dentry *ecryptfs_dentry);
++/* Do not directly use this function. Use ECRYPTFS_OVERRIDE_CRED() instead. */
++const struct cred * ecryptfs_override_fsids(uid_t fsuid, gid_t fsgid);
++/* Do not directly use this function, use ECRYPTFS_REVERT_CRED() instead. */
++void ecryptfs_revert_fsids(const struct cred * old_cred);
++
+ int ecryptfs_truncate(struct dentry *dentry, loff_t new_length);
+ ssize_t
+ ecryptfs_getxattr_lower(struct dentry *lower_dentry, const char *name,
+@@ -717,15 +843,29 @@ ecryptfs_add_global_auth_tok(struct ecryptfs_mount_crypt_stat *mount_crypt_stat,
+ int ecryptfs_get_global_auth_tok_for_sig(
+ 	struct ecryptfs_global_auth_tok **global_auth_tok,
+ 	struct ecryptfs_mount_crypt_stat *mount_crypt_stat, char *sig);
++#ifdef CONFIG_CRYPTO_FIPS
++int
++ecryptfs_add_new_key_tfm(struct ecryptfs_key_tfm **key_tfm, char *cipher_name,
++			 size_t key_size, u32 mount_flags);
++#else
+ int
+ ecryptfs_add_new_key_tfm(struct ecryptfs_key_tfm **key_tfm, char *cipher_name,
+ 			 size_t key_size);
++#endif
+ int ecryptfs_init_crypto(void);
+ int ecryptfs_destroy_crypto(void);
++#ifdef CONFIG_CRYPTO_FIPS
++int ecryptfs_tfm_exists(char *cipher_name, char *cipher_mode, struct ecryptfs_key_tfm **key_tfm);
++int ecryptfs_get_tfm_and_mutex_for_cipher_name(struct crypto_blkcipher **tfm,
++					       struct mutex **tfm_mutex,
++					       char *cipher_name,
++					       u32 mount_flags);
++#else
+ int ecryptfs_tfm_exists(char *cipher_name, struct ecryptfs_key_tfm **key_tfm);
+ int ecryptfs_get_tfm_and_mutex_for_cipher_name(struct crypto_blkcipher **tfm,
+ 					       struct mutex **tfm_mutex,
+ 					       char *cipher_name);
++#endif
+ int ecryptfs_keyring_auth_tok_for_sig(struct key **auth_tok_key,
+ 				      struct ecryptfs_auth_tok **auth_tok,
+ 				      char *sig);
+@@ -810,4 +950,11 @@ size_t ecryptfs_get_key_size_to_restore_key(size_t stored_key_size,
+ bool ecryptfs_check_space_for_salt(const size_t key_size,
+ 		const size_t salt_size);
+ 
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++extern int is_file_name_match(struct ecryptfs_mount_crypt_stat *mcs,
++			      struct dentry *fp_dentry);
++extern int is_file_ext_match(struct ecryptfs_mount_crypt_stat *mcs,
++			     char *str);
++#endif
++
+ #endif /* #ifndef ECRYPTFS_KERNEL_H */
+diff --git a/fs/ecryptfs/file.c b/fs/ecryptfs/file.c
+index 3f01cf1662c7..4064163aeb0a 100644
+--- a/fs/ecryptfs/file.c
++++ b/fs/ecryptfs/file.c
+@@ -33,8 +33,31 @@
+ #include <linux/fs_stack.h>
+ #include <linux/aio.h>
+ #include <linux/ecryptfs.h>
++#include <linux/xattr.h>
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++#include <linux/ctype.h>
++#define ECRYPTFS_IOCTL_GET_ATTRIBUTES	_IOR('l', 0x10, __u32)
++#define ECRYPTFS_WAS_ENCRYPTED 0x0080
++#define ECRYPTFS_WAS_ENCRYPTED_OTHER_DEVICE 0x0100
++#endif
++#ifdef CONFIG_SDP
++#if 0
++#include <linux/fs.h>
++#include <linux/syscalls.h>
++#include <linux/atomic.h>
++#endif
++#include "ecryptfs_dek.h"
++#include "mm.h"
++#endif
++
++#ifdef CONFIG_DLP
++#include "ecryptfs_dlp.h"
++#include <sdp/sdp_dlp.h>
++#include <sdp/fs_request.h>
++#endif
++
+ /**
+  * ecryptfs_read_update_atime
+  *
+@@ -145,6 +168,47 @@ static int read_or_initialize_metadata(struct dentry *dentry)
+ 	crypt_stat = &ecryptfs_inode_to_private(inode)->crypt_stat;
+ 	mount_crypt_stat = &ecryptfs_superblock_to_private(
+ 						inode->i_sb)->mount_crypt_stat;
++
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	if (crypt_stat->flags & ECRYPTFS_STRUCT_INITIALIZED
++		&& crypt_stat->flags & ECRYPTFS_POLICY_APPLIED
++		&& crypt_stat->flags & ECRYPTFS_ENCRYPTED
++		&& !(crypt_stat->flags & ECRYPTFS_KEY_VALID)
++		&& !(crypt_stat->flags & ECRYPTFS_KEY_SET)
++		&& crypt_stat->flags & ECRYPTFS_I_SIZE_INITIALIZED) {
++		crypt_stat->flags |= ECRYPTFS_ENCRYPTED_OTHER_DEVICE;
++	}
++	mutex_lock(&crypt_stat->cs_mutex);
++	if ((mount_crypt_stat->flags & ECRYPTFS_ENABLE_NEW_PASSTHROUGH)
++			&& (crypt_stat->flags & ECRYPTFS_ENCRYPTED)) {
++		if (ecryptfs_read_metadata(dentry)) {
++			crypt_stat->flags &= ~(ECRYPTFS_I_SIZE_INITIALIZED
++					| ECRYPTFS_ENCRYPTED);
++			rc = 0;
++			goto out;
++		}
++	} else if ((mount_crypt_stat->flags & ECRYPTFS_ENABLE_FILTERING)
++			&& (crypt_stat->flags & ECRYPTFS_ENCRYPTED)) {
++		struct dentry *fp_dentry =
++			ecryptfs_inode_to_private(inode)->lower_file->f_dentry;
++		char filename[NAME_MAX+1] = {0};
++		if (fp_dentry->d_name.len <= NAME_MAX)
++			memcpy(filename, fp_dentry->d_name.name,
++					fp_dentry->d_name.len + 1);
++
++		if (is_file_name_match(mount_crypt_stat, fp_dentry)
++			|| is_file_ext_match(mount_crypt_stat, filename)) {
++			if (ecryptfs_read_metadata(dentry))
++				crypt_stat->flags &=
++				~(ECRYPTFS_I_SIZE_INITIALIZED
++				| ECRYPTFS_ENCRYPTED);
++			rc = 0;
++			goto out;
++		}
++	}
++	mutex_unlock(&crypt_stat->cs_mutex);
++#endif
++
+ 	mutex_lock(&crypt_stat->cs_mutex);
+ 
+ 	if (crypt_stat->flags & ECRYPTFS_POLICY_APPLIED &&
+@@ -157,6 +221,14 @@ static int read_or_initialize_metadata(struct dentry *dentry)
+ 	if (!rc)
+ 		goto out;
+ 
++#ifdef CONFIG_SDP
++	/*
++	 * no passthrough/xattr for sensitive files
++	 */
++	if ((rc) && crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)
++		goto out;
++#endif
++
+ 	if (mount_crypt_stat->flags & ECRYPTFS_PLAINTEXT_PASSTHROUGH_ENABLED) {
+ 		crypt_stat->flags &= ~(ECRYPTFS_I_SIZE_INITIALIZED
+ 				       | ECRYPTFS_ENCRYPTED);
+@@ -174,6 +246,25 @@ static int read_or_initialize_metadata(struct dentry *dentry)
+ 	rc = -EIO;
+ out:
+ 	mutex_unlock(&crypt_stat->cs_mutex);
++#ifdef CONFIG_SDP
++	if(!rc)
++	{
++		/*
++		 * SDP v2.0 : sensitive directory (SDP vault)
++		 * Files under sensitive directory automatically becomes sensitive
++		 */
++		struct dentry *p = dentry->d_parent;
++		struct inode *parent_inode = p->d_inode;
++		struct ecryptfs_crypt_stat *parent_crypt_stat =
++				&ecryptfs_inode_to_private(parent_inode)->crypt_stat;
++
++		if (!(crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE) &&
++				((S_ISDIR(parent_inode->i_mode)) &&
++						(parent_crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE))) {
++			rc = ecryptfs_sdp_set_sensitive(parent_crypt_stat->engine_id, dentry);
++		}
++	}
++#endif
+ 	return rc;
+ }
+ 
+@@ -211,6 +302,20 @@ static int ecryptfs_open(struct inode *inode, struct file *file)
+ 	 * ecryptfs_lookup() */
+ 	struct ecryptfs_file_info *file_info;
+ 
++#ifdef CONFIG_DLP
++	sdp_fs_command_t *cmd = NULL;
++	ssize_t dlp_len = 0;
++	struct knox_dlp_data dlp_data;
++	struct timespec ts;
++#endif
++
++#ifdef CONFIG_SDP
++	struct ecryptfs_mount_crypt_stat *mount_crypt_stat;
++
++	mount_crypt_stat = &ecryptfs_superblock_to_private(
++		ecryptfs_dentry->d_sb)->mount_crypt_stat;
++#endif
++
+ 	/* Released in ecryptfs_release or end of function if failure */
+ 	file_info = kmem_cache_zalloc(ecryptfs_file_info_cache, GFP_KERNEL);
+ 	ecryptfs_set_file_private(file, file_info);
+@@ -247,8 +352,158 @@ static int ecryptfs_open(struct inode *inode, struct file *file)
+ 	ecryptfs_set_file_lower(
+ 		file, ecryptfs_inode_to_private(inode)->lower_file);
+ 	rc = read_or_initialize_metadata(ecryptfs_dentry);
+-	if (rc)
++
++		if (rc) {
++#ifdef CONFIG_SDP
++		if(file->f_flags & O_SDP){
++			printk("Failed to initialize metadata, "
++					"but let it continue cause current call is from SDP API\n");
++			mutex_lock(&crypt_stat->cs_mutex);
++			crypt_stat->flags &= ~(ECRYPTFS_KEY_VALID);
++			mutex_unlock(&crypt_stat->cs_mutex);
++			rc = 0;
++			/*
++			 * Letting this continue doesn't mean to allow read/writing. It will anyway fail later.
++			 *
++			 * 1. In this stage, ecryptfs_stat won't have key/iv and encryption ctx.
++			 * 2. ECRYPTFS_KEY_VALID bit is off, next attempt will try reading metadata again.
++			 * 3. Skip DEK conversion. it cannot be done anyway.
++			 */
++			goto out;
++		}
++#endif
+ 		goto out_put;
++	}
++
++#ifdef CONFIG_SDP
++	if (crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE) {
++#ifdef CONFIG_SDP_KEY_DUMP
++		if (S_ISREG(ecryptfs_dentry->d_inode->i_mode)) {
++			if(get_sdp_sysfs_key_dump()) {
++				printk("FEK[%s] : ", ecryptfs_dentry->d_name.name);
++				key_dump(crypt_stat->key, 32);
++			}
++		}
++#endif
++		/*
++		 * Need to update sensitive mapping on file open
++		 */
++		if (S_ISREG(ecryptfs_dentry->d_inode->i_mode)) {
++			ecryptfs_set_mapping_sensitive(inode, mount_crypt_stat->userid, TO_SENSITIVE);
++		}
++		
++		if (ecryptfs_is_sdp_locked(crypt_stat->engine_id)) {
++			ecryptfs_printk(KERN_INFO, "ecryptfs_open: persona is locked, rc=%d\n", rc);
++		} else {
++			int dek_type = crypt_stat->sdp_dek.type;
++
++			ecryptfs_printk(KERN_INFO, "ecryptfs_open: persona is unlocked, rc=%d\n", rc);
++			if(dek_type != DEK_TYPE_AES_ENC) {
++				ecryptfs_printk(KERN_DEBUG, "converting dek...\n");
++				rc = ecryptfs_sdp_convert_dek(ecryptfs_dentry);
++				ecryptfs_printk(KERN_DEBUG, "conversion ready, rc=%d\n", rc);
++				rc = 0; // TODO: Do we need to return error if conversion fails?
++			}
++		}
++	}
++#if ECRYPTFS_DEK_DEBUG
++	else {
++		ecryptfs_printk(KERN_INFO, "ecryptfs_open: dek_file_type is protected\n");
++	}
++#endif 
++#endif
++
++#ifdef CONFIG_DLP
++	if(crypt_stat->flags & ECRYPTFS_DLP_ENABLED) {
++#if DLP_DEBUG
++		printk("DLP %s: try to open %s with crypt_stat->flags %d\n",
++				__func__, ecryptfs_dentry->d_name.name, crypt_stat->flags);
++#endif
++
++		dlp_len = vfs_getxattr(
++			ecryptfs_dentry,
++			KNOX_DLP_XATTR_NAME,
++			&dlp_data, sizeof(dlp_data));
++				
++		if(dlp_data.expiry_time.tv_sec <= 0){
++#if DLP_DEBUG
++			printk("[LOG] %s: DLP flag is set but it is not DLP file -> media created file but not DLP [%s]\n",
++				__func__, ecryptfs_dentry->d_name.name);
++#endif
++			goto dlp_out;
++		}	
++
++		if (dlp_is_locked(mount_crypt_stat->userid)) {
++			printk("%s: DLP locked\n", __func__);
++			rc = -EPERM;
++			goto out_put;
++		}
++
++		if(in_egroup_p(AID_KNOX_DLP) || in_egroup_p(AID_KNOX_DLP_RESTRICTED) || in_egroup_p(AID_KNOX_DLP_MEDIA)) {
++			if (dlp_len == sizeof(dlp_data)) {
++				getnstimeofday(&ts);
++#if DLP_DEBUG
++				printk("DLP %s: current time [%ld/%ld] %s\n",
++						__func__, (long)ts.tv_sec, (long)dlp_data.expiry_time.tv_sec, ecryptfs_dentry->d_name.name);
++#endif
++				if ((ts.tv_sec > dlp_data.expiry_time.tv_sec) &&
++						dlp_isInterestedFile(mount_crypt_stat->userid, ecryptfs_dentry->d_name.name)==0) {
++					
++					if(in_egroup_p(AID_KNOX_DLP_MEDIA)) { //ignore media notifications
++					/* Command to delete expired file  */
++					cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_REMOVE_MEDIA,
++							current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++							inode->i_ino, GFP_KERNEL);
++					} else {
++					/* Command to delete expired file  */
++					cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_REMOVE,
++							current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++							inode->i_ino, GFP_KERNEL);
++					}
++					rc = -ENOENT;
++					goto out_put;
++				}
++			} else if (dlp_len == -ENODATA) {
++				/* DLP flag is set, but no DLP data. Let it continue, xattr will be set later */
++				printk("DLP %s: normal file [%s]\n",
++						__func__, ecryptfs_dentry->d_name.name);
++			} else {
++				printk("DLP %s: Error, len [%ld], [%s]\n",
++						__func__, (long)dlp_len, ecryptfs_dentry->d_name.name);
++				rc = -EFAULT;
++				goto out_put;
++			}
++
++#if DLP_DEBUG
++			printk("DLP %s: DLP file [%s] opened with tgid %d, %d\n" ,
++					__func__, ecryptfs_dentry->d_name.name, current->tgid, in_egroup_p(AID_KNOX_DLP_RESTRICTED));
++#endif
++			if(in_egroup_p(AID_KNOX_DLP_RESTRICTED)) {
++				cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_OPENED,
++						current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++						inode->i_ino, GFP_KERNEL);
++			} else if(in_egroup_p(AID_KNOX_DLP)) {
++				cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_OPENED_CREATOR,
++						current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++						inode->i_ino, GFP_KERNEL);
++			} else {
++				printk("DLP %s: DLP open file file from Media process ignoring sending event\n", __func__);
++			}
++		} else {
++			printk("DLP %s: not DLP app [%s]\n", __func__, current->comm);
++			printk("DLP %s: DLP open file failed\n", __func__);
++			cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_ACCESS_DENIED,
++							current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++							inode->i_ino, GFP_KERNEL);
++							
++			rc = -EPERM;
++			goto out_put;
++		}
++	}
++
++dlp_out:
++#endif
++
+ 	ecryptfs_printk(KERN_DEBUG, "inode w/ addr = [0x%p], i_ino = "
+ 			"[0x%.16lx] size: [0x%.16llx]\n", inode, inode->i_ino,
+ 			(unsigned long long)i_size_read(inode));
+@@ -277,6 +532,12 @@ out_free:
+ 	kmem_cache_free(ecryptfs_file_info_cache,
+ 			ecryptfs_file_to_private(file));
+ out:
++#ifdef CONFIG_DLP
++	if(cmd) {
++		sdp_fs_request(cmd, NULL);
++		sdp_fs_command_free(cmd);
++	}
++#endif
+ 	return rc;
+ }
+ 
+@@ -333,7 +594,17 @@ static int ecryptfs_flush(struct file *file, fl_owner_t td)
+ 
+ static int ecryptfs_release(struct inode *inode, struct file *file)
+ {
++#ifdef CONFIG_SDP
++	struct ecryptfs_crypt_stat *crypt_stat;
++	crypt_stat = &ecryptfs_inode_to_private(inode)->crypt_stat;
++	mutex_lock(&crypt_stat->cs_mutex);
++#endif
+ 	ecryptfs_put_lower_file(inode);
++
++#ifdef CONFIG_SDP
++	mutex_unlock(&crypt_stat->cs_mutex);
++#endif
++
+ 	kmem_cache_free(ecryptfs_file_info_cache,
+ 			ecryptfs_file_to_private(file));
+ 
+@@ -382,6 +653,53 @@ ecryptfs_unlocked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 	struct file *lower_file = ecryptfs_file_to_lower(file);
+ 	long rc = -ENOTTY;
+ 
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	if (cmd == ECRYPTFS_IOCTL_GET_ATTRIBUTES) {
++		u32 __user *user_attr = (u32 __user *)arg;
++		u32 attr = 0;
++		char filename[NAME_MAX+1] = {0};
++		struct dentry *ecryptfs_dentry = file->f_path.dentry;
++		struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
++			&ecryptfs_superblock_to_private(ecryptfs_dentry->d_sb)
++				->mount_crypt_stat;
++
++		struct inode *inode = ecryptfs_dentry->d_inode;
++		struct ecryptfs_crypt_stat *crypt_stat =
++			&ecryptfs_inode_to_private(inode)->crypt_stat;
++		struct dentry *fp_dentry =
++			ecryptfs_inode_to_private(inode)->lower_file->f_dentry;
++		if (fp_dentry->d_name.len <= NAME_MAX)
++			memcpy(filename, fp_dentry->d_name.name,
++					fp_dentry->d_name.len + 1);
++
++		mutex_lock(&crypt_stat->cs_mutex);
++		if ((crypt_stat->flags & ECRYPTFS_ENCRYPTED
++			|| crypt_stat->flags & ECRYPTFS_ENCRYPTED_OTHER_DEVICE)
++			|| ((mount_crypt_stat->flags
++					& ECRYPTFS_ENABLE_FILTERING)
++				&& (is_file_name_match
++					(mount_crypt_stat, fp_dentry)
++				|| is_file_ext_match
++					(mount_crypt_stat, filename)))) {
++			if (crypt_stat->flags & ECRYPTFS_KEY_VALID)
++				attr = ECRYPTFS_WAS_ENCRYPTED;
++			else
++				attr = ECRYPTFS_WAS_ENCRYPTED_OTHER_DEVICE;
++		}
++		mutex_unlock(&crypt_stat->cs_mutex);
++		put_user(attr, user_attr);
++		return 0;
++	}
++#endif
++
++#ifdef CONFIG_SDP
++	rc = ecryptfs_do_sdp_ioctl(file, cmd, arg);
++	if (rc != EOPNOTSUPP)
++		return rc;
++#else
++	printk("%s CONFIG_SDP not enabled \n", __func__);
++#endif
++
+ 	if (!lower_file->f_op->unlocked_ioctl)
+ 		return rc;
+ 
+@@ -407,6 +725,53 @@ ecryptfs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 	struct file *lower_file = ecryptfs_file_to_lower(file);
+ 	long rc = -ENOIOCTLCMD;
+ 
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	if (cmd == ECRYPTFS_IOCTL_GET_ATTRIBUTES) {
++		u32 __user *user_attr = (u32 __user *)arg;
++		u32 attr = 0;
++		char filename[NAME_MAX+1] = {0};
++		struct dentry *ecryptfs_dentry = file->f_path.dentry;
++		struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
++			&ecryptfs_superblock_to_private(ecryptfs_dentry->d_sb)
++				->mount_crypt_stat;
++
++		struct inode *inode = ecryptfs_dentry->d_inode;
++		struct ecryptfs_crypt_stat *crypt_stat =
++			&ecryptfs_inode_to_private(inode)->crypt_stat;
++		struct dentry *fp_dentry =
++			ecryptfs_inode_to_private(inode)->lower_file->f_dentry;
++		if (fp_dentry->d_name.len <= NAME_MAX)
++			memcpy(filename, fp_dentry->d_name.name,
++					fp_dentry->d_name.len + 1);
++
++		mutex_lock(&crypt_stat->cs_mutex);
++		if ((crypt_stat->flags & ECRYPTFS_ENCRYPTED
++			|| crypt_stat->flags & ECRYPTFS_ENCRYPTED_OTHER_DEVICE)
++			|| ((mount_crypt_stat->flags
++					& ECRYPTFS_ENABLE_FILTERING)
++				&& (is_file_name_match
++					(mount_crypt_stat, fp_dentry)
++				|| is_file_ext_match
++					(mount_crypt_stat, filename)))) {
++			if (crypt_stat->flags & ECRYPTFS_KEY_VALID)
++				attr = ECRYPTFS_WAS_ENCRYPTED;
++			else
++				attr = ECRYPTFS_WAS_ENCRYPTED_OTHER_DEVICE;
++		}
++		mutex_unlock(&crypt_stat->cs_mutex);
++		put_user(attr, user_attr);
++		return 0;
++	}
++#endif
++
++#ifdef CONFIG_SDP
++	rc = ecryptfs_do_sdp_ioctl(file, cmd, arg);
++	if (rc != EOPNOTSUPP)
++		return rc;
++#else
++	printk("%s CONFIG_SDP not enabled \n", __func__);
++#endif
++
+ 	if (!lower_file->f_op->compat_ioctl)
+ 		return rc;
+ 
+@@ -426,6 +791,87 @@ ecryptfs_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ }
+ #endif
+ 
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++int is_file_name_match(struct ecryptfs_mount_crypt_stat *mcs,
++					struct dentry *fp_dentry)
++{
++	int i;
++	char *str = NULL;
++	if (!(strcmp("/", fp_dentry->d_name.name))
++		|| !(strcmp("", fp_dentry->d_name.name)))
++		return 0;
++	str = kzalloc(mcs->max_name_filter_len + 1, GFP_KERNEL);
++	if (!str) {
++		printk(KERN_ERR "%s: Out of memory whilst attempting "
++			       "to kzalloc [%d] bytes\n", __func__,
++			       (mcs->max_name_filter_len + 1));
++		return 0;
++	}
++
++	for (i = 0; i < ENC_NAME_FILTER_MAX_INSTANCE; i++) {
++		int len = 0;
++		struct dentry *p = fp_dentry;
++		if (!strlen(mcs->enc_filter_name[i]))
++			break;
++
++		while (1) {
++			if (len == 0) {
++				len = strlen(p->d_name.name);
++				if (len > mcs->max_name_filter_len)
++					break;
++				strcpy(str, p->d_name.name);
++			} else {
++				len = len + 1 + strlen(p->d_name.name) ;
++				if (len > mcs->max_name_filter_len)
++					break;
++				strcat(str, "/");
++				strcat(str, p->d_name.name);
++			}
++
++			if (strnicmp(str, mcs->enc_filter_name[i], len))
++				break;
++			p = p->d_parent;
++
++			if (!(strcmp("/", p->d_name.name))
++				|| !(strcmp("", p->d_name.name))) {
++				if (len == strlen(mcs->enc_filter_name[i])) {
++					kfree(str);
++					return 1;
++				}
++				break;
++			}
++		}
++	}
++	kfree(str);
++	return 0;
++}
++
++int is_file_ext_match(struct ecryptfs_mount_crypt_stat *mcs, char *str)
++{
++	int i;
++	char ext[NAME_MAX + 1] = {0};
++
++	char *token;
++	int count = 0;
++	while ((token = strsep(&str, ".")) != NULL) {
++		strncpy(ext, token, NAME_MAX);
++		count++;
++	}
++	if (count <= 1)
++		return 0;
++
++	for (i = 0; i < ENC_EXT_FILTER_MAX_INSTANCE; i++) {
++		if (!strlen(mcs->enc_filter_ext[i]))
++			return 0;
++		if (strlen(ext) != strlen(mcs->enc_filter_ext[i]))
++			continue;
++		if (!strnicmp(ext, mcs->enc_filter_ext[i], strlen(ext)))
++			return 1;
++	}
++	return 0;
++}
++#endif
++
+ const struct file_operations ecryptfs_dir_fops = {
+ 	.iterate = ecryptfs_readdir,
+ 	.read = generic_read_dir,
+diff --git a/fs/ecryptfs/inode.c b/fs/ecryptfs/inode.c
+index ed8f812d5fa1..f5c5998f236e 100644
+--- a/fs/ecryptfs/inode.c
++++ b/fs/ecryptfs/inode.c
+@@ -36,6 +36,42 @@
+ #include <asm/unaligned.h>
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_SDP
++#include <sdp/fs_request.h>
++#include "ecryptfs_sdp_chamber.h"
++#include "ecryptfs_dek.h"
++#endif
++
++#ifdef CONFIG_DLP
++#include "ecryptfs_dlp.h"
++#endif
++/* Do not directly use this function. Use ECRYPTFS_OVERRIDE_CRED() instead. */
++const struct cred * ecryptfs_override_fsids(uid_t fsuid, gid_t fsgid)
++{
++	struct cred *cred;
++	const struct cred *old_cred;
++
++	cred = prepare_creds();
++	if (!cred)
++		return NULL;
++
++	cred->fsuid = make_kuid(current_user_ns(), fsuid);
++	cred->fsgid = make_kgid(current_user_ns(), fsgid);
++
++	old_cred = override_creds(cred);
++
++	return old_cred;
++}
++
++/* Do not directly use this function, use REVERT_CRED() instead. */
++void ecryptfs_revert_fsids(const struct cred * old_cred)
++{
++	const struct cred *cur_cred;
++
++	cur_cred = current->cred;
++	revert_creds(old_cred);
++	put_cred(cur_cred);
++}
+ static struct dentry *lock_parent(struct dentry *dentry)
+ {
+ 	struct dentry *dir;
+@@ -138,6 +174,36 @@ static int ecryptfs_interpose(struct dentry *lower_dentry,
+ 		return PTR_ERR(inode);
+ 	d_instantiate(dentry, inode);
+ 
++#ifdef CONFIG_SDP
++	if(S_ISDIR(inode->i_mode) && dentry) {
++	    if(IS_UNDER_ROOT(dentry)) {
++	        struct ecryptfs_mount_crypt_stat *mount_crypt_stat  =
++	                &ecryptfs_superblock_to_private(inode->i_sb)->mount_crypt_stat;
++	        int engineid;
++
++	        printk("Creating a directoy under root directory of current partition.\n");
++
++	        if(is_chamber_directory(mount_crypt_stat, dentry->d_name.name, &engineid)) {
++	            printk("This is a chamber directory engine[%d]\n", engineid);
++	            set_chamber_flag(engineid, inode);
++	        }
++	    } else if(IS_SENSITIVE_DENTRY(dentry->d_parent)) {
++	        /*
++	         * When parent directory is sensitive
++	         */
++	        struct ecryptfs_crypt_stat *crypt_stat =
++	                &ecryptfs_inode_to_private(inode)->crypt_stat;
++            struct ecryptfs_crypt_stat *parent_crypt_stat =
++                    &ecryptfs_inode_to_private(dentry->d_parent->d_inode)->crypt_stat;
++
++            //TODO : remove this log
++            DEK_LOGE("Parent %s[id:%d] is sensitive. so this directory is sensitive too\n",
++	                dentry->d_parent->d_name.name, parent_crypt_stat->engine_id);
++	        crypt_stat->flags |= ECRYPTFS_DEK_IS_SENSITIVE;
++            crypt_stat->engine_id = parent_crypt_stat->engine_id;
++	    }
++	}
++#endif
+ 	return 0;
+ }
+ 
+@@ -225,6 +291,10 @@ int ecryptfs_initialize_file(struct dentry *ecryptfs_dentry,
+ 		&ecryptfs_inode_to_private(ecryptfs_inode)->crypt_stat;
+ 	int rc = 0;
+ 
++#ifdef CONFIG_DLP
++	sdp_fs_command_t *cmd = NULL;
++#endif
++
+ 	if (S_ISDIR(ecryptfs_inode->i_mode)) {
+ 		ecryptfs_printk(KERN_DEBUG, "This is a directory\n");
+ 		crypt_stat->flags &= ~(ECRYPTFS_ENCRYPTED);
+@@ -245,11 +315,89 @@ int ecryptfs_initialize_file(struct dentry *ecryptfs_dentry,
+ 			ecryptfs_dentry, rc);
+ 		goto out;
+ 	}
++#ifdef CONFIG_DLP
++	if(crypt_stat->mount_crypt_stat->flags & ECRYPTFS_MOUNT_DLP_ENABLED) {
++#if DLP_DEBUG
++		printk(KERN_ERR "DLP %s: file name: [%s], userid: [%d]\n",
++				__func__, ecryptfs_dentry->d_iname, crypt_stat->mount_crypt_stat->userid);
++#endif
++		if(!rc && (in_egroup_p(AID_KNOX_DLP) || in_egroup_p(AID_KNOX_DLP_RESTRICTED) || in_egroup_p(AID_KNOX_DLP_MEDIA))) {
++			/* TODO: Can DLP files be created while in locked state? */
++			struct timespec ts;
++			crypt_stat->flags |= ECRYPTFS_DLP_ENABLED;
++			getnstimeofday(&ts);
++			if(in_egroup_p(AID_KNOX_DLP_MEDIA)) {
++				printk(KERN_ERR "DLP %s: media process creating file  : %s\n", __func__, ecryptfs_dentry->d_iname);
++			} else {
++				crypt_stat->expiry.expiry_time.tv_sec = (int64_t)ts.tv_sec + 20;
++				crypt_stat->expiry.expiry_time.tv_nsec = (int64_t)ts.tv_nsec;
++			}
++#if DLP_DEBUG
++			printk(KERN_ERR "DLP %s: current->pid : %d\n", __func__, current->tgid);
++			printk(KERN_ERR "DLP %s: crypt_stat->mount_crypt_stat->userid : %d\n", __func__, crypt_stat->mount_crypt_stat->userid);
++			printk(KERN_ERR "DLP %s: crypt_stat->mount_crypt_stat->partition_id : %d\n", __func__, crypt_stat->mount_crypt_stat->partition_id);
++#endif
++			if(in_egroup_p(AID_KNOX_DLP)) {
++				cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_INIT,
++                current->tgid, crypt_stat->mount_crypt_stat->userid, crypt_stat->mount_crypt_stat->partition_id,
++                ecryptfs_inode->i_ino, GFP_KERNEL);
++			}
++			else if(in_egroup_p(AID_KNOX_DLP_RESTRICTED)) {
++				cmd = sdp_fs_command_alloc(FSOP_DLP_FILE_INIT_RESTRICTED,
++                current->tgid, crypt_stat->mount_crypt_stat->userid, crypt_stat->mount_crypt_stat->partition_id,
++                ecryptfs_inode->i_ino, GFP_KERNEL);
++			}
++		} else {
++			printk(KERN_ERR "DLP %s: not in group\n", __func__);
++		}
++	}
++#endif
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	mutex_lock(&crypt_stat->cs_mutex);
++	if (crypt_stat->flags & ECRYPTFS_ENCRYPTED) {
++		struct dentry *fp_dentry =
++			ecryptfs_inode_to_private(ecryptfs_inode)
++			->lower_file->f_dentry;
++		struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
++			&ecryptfs_superblock_to_private(ecryptfs_dentry->d_sb)
++			->mount_crypt_stat;
++		char filename[NAME_MAX+1] = {0};
++		if (fp_dentry->d_name.len <= NAME_MAX)
++			memcpy(filename, fp_dentry->d_name.name,
++					fp_dentry->d_name.len + 1);
++
++		if ((mount_crypt_stat->flags & ECRYPTFS_ENABLE_NEW_PASSTHROUGH)
++		|| ((mount_crypt_stat->flags & ECRYPTFS_ENABLE_FILTERING) &&
++			(is_file_name_match(mount_crypt_stat, fp_dentry) ||
++			is_file_ext_match(mount_crypt_stat, filename)))) {
++			crypt_stat->flags &= ~(ECRYPTFS_I_SIZE_INITIALIZED
++				| ECRYPTFS_ENCRYPTED);
++			ecryptfs_put_lower_file(ecryptfs_inode);
++		} else {
++			rc = ecryptfs_write_metadata(ecryptfs_dentry,
++				 ecryptfs_inode);
++			if (rc)
++				printk(
++				KERN_ERR "Error writing headers; rc = [%d]\n"
++				    , rc);
++			ecryptfs_put_lower_file(ecryptfs_inode);
++		}
++	}
++	mutex_unlock(&crypt_stat->cs_mutex);
++#else
+ 	rc = ecryptfs_write_metadata(ecryptfs_dentry, ecryptfs_inode);
+ 	if (rc)
+ 		printk(KERN_ERR "Error writing headers; rc = [%d]\n", rc);
+ 	ecryptfs_put_lower_file(ecryptfs_inode);
++#endif
++
+ out:
++#ifdef CONFIG_DLP
++	if(cmd) {
++		sdp_fs_request(cmd, NULL);
++		sdp_fs_command_free(cmd);
++	}
++#endif
+ 	return rc;
+ }
+ 
+@@ -383,6 +531,39 @@ static int ecryptfs_lookup_interpose(struct dentry *dentry,
+ 		}
+ 	}
+ 
++#ifdef CONFIG_SDP
++	if (S_ISDIR(inode->i_mode) && dentry) {
++	    if(IS_UNDER_ROOT(dentry)) {
++	        struct ecryptfs_mount_crypt_stat *mount_crypt_stat  =
++	                &ecryptfs_superblock_to_private(inode->i_sb)->mount_crypt_stat;
++	        int engineid;
++
++	        //printk("Lookup a directoy under root directory of current partition.\n");
++
++	        if(is_chamber_directory(mount_crypt_stat, dentry->d_name.name, &engineid)) {
++	            /*
++	             * When this directory is under ROOT directory and the name is registered
++	             * as Chamber.
++	             */
++	            printk("This is a chamber directory engine[%d]\n", engineid);
++	            set_chamber_flag(engineid, inode);
++	        }
++	    } else if(IS_SENSITIVE_DENTRY(dentry->d_parent)) {
++	        /*
++	         * When parent directory is sensitive
++	         */
++	        struct ecryptfs_crypt_stat *crypt_stat =
++	                &ecryptfs_inode_to_private(inode)->crypt_stat;
++	        struct ecryptfs_crypt_stat *parent_crypt_stat =
++	                &ecryptfs_inode_to_private(dentry->d_parent->d_inode)->crypt_stat;
++	        printk("Parent %s is sensitive. so this directory is sensitive too\n",
++	                dentry->d_parent->d_name.name);
++	        crypt_stat->flags |= ECRYPTFS_DEK_IS_SENSITIVE;
++	        crypt_stat->engine_id = parent_crypt_stat->engine_id;
++	    }
++	}
++#endif
++
+ 	if (inode->i_state & I_NEW)
+ 		unlock_new_inode(inode);
+ 	d_add(dentry, inode);
+@@ -390,6 +571,13 @@ static int ecryptfs_lookup_interpose(struct dentry *dentry,
+ 	return rc;
+ }
+ 
++#ifdef CONFIG_SDP
++static inline int isdigit(int ch)
++{
++	return (ch >= '0') && (ch <= '9');
++}
++#endif
++
+ /**
+  * ecryptfs_lookup
+  * @ecryptfs_dir_inode: The eCryptfs directory inode
+@@ -443,6 +631,7 @@ static struct dentry *ecryptfs_lookup(struct inode *ecryptfs_dir_inode,
+ 	lower_dentry = lookup_one_len(encrypted_and_encoded_name,
+ 				      lower_dir_dentry,
+ 				      encrypted_and_encoded_name_size);
++
+ 	mutex_unlock(&lower_dir_dentry->d_inode->i_mutex);
+ 	if (IS_ERR(lower_dentry)) {
+ 		rc = PTR_ERR(lower_dentry);
+@@ -546,6 +735,8 @@ static int ecryptfs_mkdir(struct inode *dir, struct dentry *dentry, umode_t mode
+ 
+ 	lower_dentry = ecryptfs_dentry_to_lower(dentry);
+ 	lower_dir_dentry = lock_parent(lower_dentry);
++
++
+ 	rc = vfs_mkdir(lower_dir_dentry->d_inode, lower_dentry, mode);
+ 	if (rc || !lower_dentry->d_inode)
+ 		goto out;
+@@ -568,6 +759,13 @@ static int ecryptfs_rmdir(struct inode *dir, struct dentry *dentry)
+ 	struct dentry *lower_dir_dentry;
+ 	int rc;
+ 
++#ifdef CONFIG_SDP
++	if(IS_CHAMBER_DENTRY(dentry)) {
++		printk("You're removing chamber directory. I/O error\n");
++		return -EIO;
++	}
++#endif
++
+ 	lower_dentry = ecryptfs_dentry_to_lower(dentry);
+ 	dget(dentry);
+ 	lower_dir_dentry = lock_parent(lower_dentry);
+@@ -609,6 +807,8 @@ out:
+ 	return rc;
+ }
+ 
++#define ECRYPTFS_SDP_RENAME_DEBUG 0
++
+ static int
+ ecryptfs_rename(struct inode *old_dir, struct dentry *old_dentry,
+ 		struct inode *new_dir, struct dentry *new_dentry)
+@@ -620,6 +820,76 @@ ecryptfs_rename(struct inode *old_dir, struct dentry *old_dentry,
+ 	struct dentry *lower_new_dir_dentry;
+ 	struct dentry *trap = NULL;
+ 	struct inode *target_inode;
++#ifdef CONFIG_DLP
++	sdp_fs_command_t *cmd1 = NULL;
++	unsigned long old_inode = old_dentry->d_inode->i_ino;
++#endif
++#ifdef CONFIG_SDP
++	sdp_fs_command_t *cmd = NULL;
++	int rename_event = 0x00;
++	struct ecryptfs_crypt_stat *crypt_stat =
++	        &(ecryptfs_inode_to_private(old_dentry->d_inode)->crypt_stat);
++	struct ecryptfs_crypt_stat *parent_crypt_stat =
++	        &(ecryptfs_inode_to_private(old_dentry->d_parent->d_inode)->crypt_stat);
++	struct ecryptfs_crypt_stat *new_parent_crypt_stat =
++	        &(ecryptfs_inode_to_private(new_dentry->d_parent->d_inode)->crypt_stat);
++	struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
++	        &ecryptfs_superblock_to_private(old_dentry->d_sb)->mount_crypt_stat;
++
++#if ECRYPTFS_SDP_RENAME_DEBUG
++	printk("You're renaming %s to %s\n",
++			old_dentry->d_name.name,
++			new_dentry->d_name.name);
++	printk("old_dentry[%p] : %s [parent %s : %s] inode:%p\n",
++			old_dentry, old_dentry->d_name.name,
++			old_dentry->d_parent->d_name.name,
++			IS_SENSITIVE_DENTRY(old_dentry->d_parent) ? "sensitive" : "protected",
++					old_dentry->d_inode);
++	printk("new_dentry[%p] : %s [parent %s : %s] inode:%p\n",
++			new_dentry, new_dentry->d_name.name,
++			new_dentry->d_parent->d_name.name,
++			IS_SENSITIVE_DENTRY(new_dentry->d_parent) ? "sensitive" : "protected",
++					new_dentry->d_inode);
++#endif
++
++    if(IS_CHAMBER_DENTRY(old_dentry)) {
++        printk("Rename trial on chamber : failed\n");
++        return -EIO;
++    }
++
++#if 0 // kernel panic. new_crypt_stat->engine_id
++    if(IS_SENSITIVE_DENTRY(old_dentry->d_parent) &&
++            IS_SENSITIVE_DENTRY(new_dentry->d_parent)) {
++        if(crypt_stat->engine_id != new_crypt_stat->engine_id) {
++            printk("Rename chamber file to another chamber : failed\n");
++            return -EIO;
++        }
++    }
++#endif
++
++	if(IS_SENSITIVE_DENTRY(old_dentry->d_parent)) {
++	    if(ecryptfs_is_sdp_locked(parent_crypt_stat->engine_id)) {
++	        printk("Rename/move trial in locked state\n");
++	        return -EIO;
++	    }
++	}
++
++	if(IS_SENSITIVE_DENTRY(old_dentry->d_parent) &&
++			IS_SENSITIVE_DENTRY(new_dentry->d_parent)) {
++		if(parent_crypt_stat->engine_id != new_parent_crypt_stat->engine_id) {
++	        printk("Can't move between chambers\n");
++			return -EIO;
++		}
++	}
++
++	if(IS_SENSITIVE_DENTRY(old_dentry->d_parent) &&
++			!IS_SENSITIVE_DENTRY(new_dentry->d_parent))
++		rename_event |= ECRYPTFS_EVT_RENAME_OUT_OF_CHAMBER;
++
++	if(!IS_SENSITIVE_DENTRY(old_dentry->d_parent) &&
++			IS_SENSITIVE_DENTRY(new_dentry->d_parent))
++		rename_event |= ECRYPTFS_EVT_RENAME_TO_CHAMBER;
++#endif
+ 
+ 	lower_old_dentry = ecryptfs_dentry_to_lower(old_dentry);
+ 	lower_new_dentry = ecryptfs_dentry_to_lower(new_dentry);
+@@ -650,12 +920,76 @@ ecryptfs_rename(struct inode *old_dir, struct dentry *old_dentry,
+ 	fsstack_copy_attr_all(new_dir, lower_new_dir_dentry->d_inode);
+ 	if (new_dir != old_dir)
+ 		fsstack_copy_attr_all(old_dir, lower_old_dir_dentry->d_inode);
++
++#ifdef CONFIG_SDP
++	if(!rc) {
++		crypt_stat = &(ecryptfs_inode_to_private(old_dentry->d_inode)->crypt_stat);
++
++		if(rename_event > 0) {
++			switch(rename_event) {
++			case ECRYPTFS_EVT_RENAME_TO_CHAMBER:
++                cmd = sdp_fs_command_alloc(FSOP_SDP_SET_SENSITIVE, current->pid,
++                		mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++                        old_dentry->d_inode->i_ino,
++                        GFP_NOFS);
++				break;
++			case ECRYPTFS_EVT_RENAME_OUT_OF_CHAMBER:
++                cmd = sdp_fs_command_alloc(FSOP_SDP_SET_PROTECTED, current->pid,
++                		mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++                        old_dentry->d_inode->i_ino,
++                        GFP_NOFS);
++				break;
++			default:
++                cmd = NULL;
++				break;
++			}
++		}
++#if ECRYPTFS_SDP_RENAME_DEBUG
++		printk("[end of rename] old_dentry[%p] : %s [parent %s : %s] inode:%p\n",
++				old_dentry, old_dentry->d_name.name,
++				old_dentry->d_parent->d_name.name,
++				IS_SENSITIVE_DENTRY(old_dentry->d_parent) ? "sensitive" : "protected",
++						old_dentry->d_inode);
++		printk("[end of rename] new_dentry[%p] : %s [parent %s : %s] inode:%p\n",
++				new_dentry, new_dentry->d_name.name,
++				new_dentry->d_parent->d_name.name,
++				IS_SENSITIVE_DENTRY(new_dentry->d_parent) ? "sensitive" : "protected",
++						new_dentry->d_inode);
++#endif
++
++    }
++#endif
++
+ out_lock:
+ 	unlock_rename(lower_old_dir_dentry, lower_new_dir_dentry);
+ 	dput(lower_new_dir_dentry);
+ 	dput(lower_old_dir_dentry);
+ 	dput(lower_new_dentry);
+ 	dput(lower_old_dentry);
++
++#ifdef CONFIG_SDP
++	if(!rc && cmd != NULL) {
++	    sdp_fs_request(cmd, ecryptfs_fs_request_callback);
++	    sdp_fs_command_free(cmd);
++	}
++#endif
++
++#ifdef CONFIG_DLP
++	//create new init command and send--Handle transient case MS-Apps
++	if(crypt_stat->flags & ECRYPTFS_DLP_ENABLED) {
++		if(!rc && (in_egroup_p(AID_KNOX_DLP) || in_egroup_p(AID_KNOX_DLP_RESTRICTED))){
++            cmd1 = sdp_fs_command_alloc(FSOP_DLP_FILE_RENAME,
++						current->tgid, mount_crypt_stat->userid, mount_crypt_stat->partition_id,
++						old_inode, GFP_KERNEL);
++            //send cmd
++			if(cmd1) {
++                sdp_fs_request(cmd1, NULL);
++                sdp_fs_command_free(cmd1);
++			}
++		}
++	}
++#endif
++
+ 	return rc;
+ }
+ 
+@@ -1031,6 +1365,10 @@ ecryptfs_setxattr(struct dentry *dentry, const char *name, const void *value,
+ {
+ 	int rc = 0;
+ 	struct dentry *lower_dentry;
++#ifdef CONFIG_DLP
++	struct ecryptfs_crypt_stat *crypt_stat = NULL;
++	int flag = 1;
++#endif
+ 
+ 	lower_dentry = ecryptfs_dentry_to_lower(dentry);
+ 	if (!lower_dentry->d_inode->i_op->setxattr) {
+@@ -1038,6 +1376,29 @@ ecryptfs_setxattr(struct dentry *dentry, const char *name, const void *value,
+ 		goto out;
+ 	}
+ 
++#ifdef CONFIG_DLP
++	if (!strcmp(name, KNOX_DLP_XATTR_NAME)) {
++#if DLP_DEBUG
++		printk(KERN_ERR "DLP %s: setting knox_dlp by [%d]\n", __func__, from_kuid(&init_user_ns, current_uid()));
++#endif
++		if (!is_root() && !is_system_server()) {
++			printk(KERN_ERR "DLP %s: setting knox_dlp not allowed by [%d]\n", __func__, from_kuid(&init_user_ns, current_uid()));
++			return -EPERM;
++		}
++		if (dentry->d_inode) {
++			crypt_stat = &ecryptfs_inode_to_private(dentry->d_inode)->crypt_stat;
++			if(crypt_stat) {
++				crypt_stat->flags |= ECRYPTFS_DLP_ENABLED;
++				flag = 0;
++			}
++		}
++		if(flag){
++			printk(KERN_ERR "DLP %s: setting knox_dlp failed\n", __func__);
++			return -EOPNOTSUPP;
++		}
++	}
++#endif
++
+ 	rc = vfs_setxattr(lower_dentry, name, value, size, flags);
+ 	if (!rc && dentry->d_inode)
+ 		fsstack_copy_attr_all(dentry->d_inode, lower_dentry->d_inode);
+@@ -1067,8 +1428,53 @@ static ssize_t
+ ecryptfs_getxattr(struct dentry *dentry, const char *name, void *value,
+ 		  size_t size)
+ {
++#ifdef CONFIG_DLP
++	int rc = 0;
++	struct ecryptfs_crypt_stat *crypt_stat = NULL;
++
++	rc = ecryptfs_getxattr_lower(ecryptfs_dentry_to_lower(dentry), name,
++			value, size);
++
++	if (rc == 8 && !strcmp(name, KNOX_DLP_XATTR_NAME)) {
++		uint32_t msw, lsw;
++		struct knox_dlp_data *dlp_data = value;
++		if (size < sizeof(struct knox_dlp_data)) {
++			return -ERANGE;
++		}
++		msw = (dlp_data->expiry_time.tv_sec >> 32) & 0xFFFFFFFF;
++		lsw = dlp_data->expiry_time.tv_sec & 0xFFFFFFFF;
++		dlp_data->expiry_time.tv_sec = (uint64_t)lsw;
++		dlp_data->expiry_time.tv_nsec = (uint64_t)msw;
++		rc = sizeof(struct knox_dlp_data);
++#if DLP_DEBUG
++		printk(KERN_ERR "DLP %s: conversion done, tv_sec=[%ld]\n",
++				__func__, (long)dlp_data->expiry_time.tv_sec);
++#endif
++	}
++
++	if ((rc == -ENODATA) && (!strcmp(name, KNOX_DLP_XATTR_NAME))) {
++		if (dentry->d_inode) {
++			crypt_stat = &ecryptfs_inode_to_private(dentry->d_inode)->crypt_stat;
++		}
++		if (crypt_stat && (crypt_stat->flags & ECRYPTFS_DLP_ENABLED)) {
++			if (size < sizeof(struct knox_dlp_data)) {
++				return -ERANGE;
++			}
++			if (crypt_stat->expiry.expiry_time.tv_sec <= 0) {
++#if DLP_DEBUG
++				printk(KERN_ERR "DLP %s: expiry time=[%ld], fileName [%s]\n", __func__, (long)crypt_stat->expiry.expiry_time.tv_sec, dentry->d_name.name);
++#endif
++			}
++			memcpy(value, &crypt_stat->expiry, sizeof(struct knox_dlp_data));
++			rc = sizeof(struct knox_dlp_data);
++		}
++	}
++	return rc;
++
++#else
+ 	return ecryptfs_getxattr_lower(ecryptfs_dentry_to_lower(dentry), name,
+ 				       value, size);
++#endif
+ }
+ 
+ static ssize_t
+@@ -1099,6 +1505,19 @@ static int ecryptfs_removexattr(struct dentry *dentry, const char *name)
+ 		rc = -EOPNOTSUPP;
+ 		goto out;
+ 	}
++
++#ifdef CONFIG_DLP
++	if (!strcmp(name, KNOX_DLP_XATTR_NAME)) {
++#if DLP_DEBUG
++		printk(KERN_ERR "DLP %s: removing knox_dlp by [%d]\n", __func__, from_kuid(&init_user_ns, current_uid()));
++#endif
++		if (!is_root() && !is_system_server()) {
++			printk(KERN_ERR "DLP %s: removing knox_dlp not allowed by [%d]\n", __func__, from_kuid(&init_user_ns, current_uid()));
++			return -EPERM;
++		}
++	}
++#endif
++
+ 	mutex_lock(&lower_dentry->d_inode->i_mutex);
+ 	rc = lower_dentry->d_inode->i_op->removexattr(lower_dentry, name);
+ 	mutex_unlock(&lower_dentry->d_inode->i_mutex);
+diff --git a/fs/ecryptfs/keystore.c b/fs/ecryptfs/keystore.c
+index e5c16ea50ec4..3d45d6f4058e 100644
+--- a/fs/ecryptfs/keystore.c
++++ b/fs/ecryptfs/keystore.c
+@@ -32,8 +32,50 @@
+ #include <linux/crypto.h>
+ #include <linux/scatterlist.h>
+ #include <linux/slab.h>
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#include <crypto/hash.h>
++#endif
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_SDP
++#include "ecryptfs_dek.h"
++#endif
++
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++static int eCryptfs_hmac_sha256(u8 *key, u8 ksize, char *plaintext, u8 psize, u8 *output)
++{
++	struct crypto_shash *tfm;
++	int rc = 0;
++	if (!ksize || !psize)
++		return -EINVAL;
++	if (key == NULL || plaintext == NULL || output == NULL)
++		return -EINVAL;
++
++	tfm = crypto_alloc_shash("hmac(sha256)", 0, 0);
++	if (IS_ERR(tfm)) {
++		ecryptfs_printk(KERN_ERR, "crypto_alloc_ahash failed: err %ld", PTR_ERR(tfm));
++		return PTR_ERR(tfm);
++	}
++	rc = crypto_shash_setkey(tfm, key, ksize);
++	if (rc) {
++		ecryptfs_printk(KERN_ERR, "crypto_ahash_setkey failed: err %d", rc);
++	} else {
++		char desc[sizeof(struct shash_desc) +
++			crypto_shash_descsize(tfm)] CRYPTO_MINALIGN_ATTR;
++		struct shash_desc *shash = (struct shash_desc *)desc;
++
++		shash->tfm = tfm;
++		shash->flags = CRYPTO_TFM_REQ_MAY_SLEEP;
++
++		rc = crypto_shash_digest(shash, plaintext, psize,
++					  output);
++	}
++
++	crypto_free_shash(tfm);	
++	return rc;
++}
++#endif
++
+ /**
+  * request_key returned an error instead of a valid key address;
+  * determine the type of error, make appropriate log entries, and
+@@ -664,9 +706,15 @@ ecryptfs_write_tag_70_packet(char *dest, size_t *remaining_bytes,
+ 		       mount_crypt_stat->global_default_fnek_sig, rc);
+ 		goto out;
+ 	}
++#ifdef CONFIG_CRYPTO_FIPS
++	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(
++		&s->desc.tfm,
++		&s->tfm_mutex, mount_crypt_stat->global_default_fn_cipher_name, mount_crypt_stat->flags);
++#else
+ 	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(
+ 		&s->desc.tfm,
+ 		&s->tfm_mutex, mount_crypt_stat->global_default_fn_cipher_name);
++#endif
+ 	if (unlikely(rc)) {
+ 		printk(KERN_ERR "Internal error whilst attempting to get "
+ 		       "tfm and mutex for cipher name [%s]; rc = [%d]\n",
+@@ -1012,9 +1060,15 @@ ecryptfs_parse_tag_70_packet(char **filename, size_t *filename_size,
+ 		       rc);
+ 		goto out;
+ 	}
++#ifdef CONFIG_CRYPTO_FIPS
++	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&s->desc.tfm,
++							&s->tfm_mutex,
++							s->cipher_string, mount_crypt_stat->flags);
++#else
+ 	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&s->desc.tfm,
+ 							&s->tfm_mutex,
+ 							s->cipher_string);
++#endif
+ 	if (unlikely(rc)) {
+ 		printk(KERN_ERR "Internal error whilst attempting to get "
+ 		       "tfm and mutex for cipher name [%s]; rc = [%d]\n",
+@@ -1710,6 +1764,13 @@ decrypt_passphrase_encrypted_session_key(struct ecryptfs_auth_tok *auth_tok,
+ 	};
+ 	int rc = 0;
+ 	u32 decrypted_key_size = 0;
++#ifdef CONFIG_CRYPTO_FIPS
++	char iv[ECRYPTFS_DEFAULT_IV_BYTES];
++#endif
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	unsigned char hmac_hash[FEK_HASH_SIZE];
++	int rz = 0;
++#endif
+ 
+ 	if (unlikely(ecryptfs_verbosity > 0)) {
+ 		ecryptfs_printk(
+@@ -1719,8 +1780,13 @@ decrypt_passphrase_encrypted_session_key(struct ecryptfs_auth_tok *auth_tok,
+ 			auth_tok->token.password.session_key_encryption_key,
+ 			auth_tok->token.password.session_key_encryption_key_bytes);
+ 	}
++#ifdef CONFIG_CRYPTO_FIPS
++	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
++							crypt_stat->cipher, crypt_stat->mount_crypt_stat->flags);
++#else
+ 	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
+ 							crypt_stat->cipher);
++#endif
+ 	if (unlikely(rc)) {
+ 		printk(KERN_ERR "Internal error whilst attempting to get "
+ 		       "tfm and mutex for cipher name [%s]; rc = [%d]\n",
+@@ -1759,13 +1825,60 @@ decrypt_passphrase_encrypted_session_key(struct ecryptfs_auth_tok *auth_tok,
+ 		rc = -EINVAL;
+ 		goto out;
+ 	}
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		crypto_blkcipher_get_iv(desc.tfm, iv, ECRYPTFS_DEFAULT_IV_BYTES);
++#endif
+ 	rc = crypto_blkcipher_decrypt(&desc, dst_sg, src_sg,
+ 				      auth_tok->session_key.encrypted_key_size);
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#ifdef CONFIG_SDP
++	if(!(crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++#endif
++	rz = eCryptfs_hmac_sha256(auth_tok->token.password.session_key_encryption_key, crypt_stat->key_size, auth_tok->session_key.decrypted_key, auth_tok->session_key.encrypted_key_size, hmac_hash);
++	if (unlikely(rz)) {
++		mutex_unlock(tfm_mutex);
++		ecryptfs_printk(KERN_ERR, "Error Generating Hash : rz = [%d]\n", rz);
++		return rz;
++	}
++
++	if(crypt_stat->flags & ECRYPTFS_ENABLE_HMAC) {
++		if(memcmp(crypt_stat->hash, hmac_hash, FEK_HASH_SIZE)) {
++			ecryptfs_printk(KERN_ERR, "FEK Integrity Verification Failed...\n");
++			mutex_unlock(tfm_mutex);
++			return -1;
++		}
++	}
++	else {
++		ecryptfs_printk(KERN_INFO, "HMAC HASH is Not Present in SD Card...\n");
++	}
++#ifdef CONFIG_SDP
++	}
++#endif
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		crypto_blkcipher_set_iv(desc.tfm, iv, ECRYPTFS_DEFAULT_IV_BYTES);
++	if (unlikely(rc)) {
++		mutex_unlock(tfm_mutex);
++		printk(KERN_ERR "Error decrypting; rc = [%d]\n", rc);
++		goto out;
++	}
++	/* Session key(the key to decrypt file encryption keys) CLEAR! */
++	memset(auth_tok->token.password.session_key_encryption_key, 0, ECRYPTFS_MAX_KEY_BYTES);
++	rc = crypto_blkcipher_setkey(desc.tfm, auth_tok->token.password.session_key_encryption_key, crypt_stat->key_size);
++	mutex_unlock(tfm_mutex);
++	if (unlikely(rc < 0)) {
++		printk(KERN_ERR "Error(decrypt) Session Key CLEAR in desc.tfm; rc = [%d]\n", rc);
++	}
++	rc = 0;
++#else
+ 	mutex_unlock(tfm_mutex);
+ 	if (unlikely(rc)) {
+ 		printk(KERN_ERR "Error decrypting; rc = [%d]\n", rc);
+ 		goto out;
+ 	}
++#endif
+ 	auth_tok->session_key.flags |= ECRYPTFS_CONTAINS_DECRYPTED_KEY;
+ 
+ 	decrypted_key_size = (auth_tok->session_key.decrypted_key_size <=
+@@ -1775,6 +1888,14 @@ decrypt_passphrase_encrypted_session_key(struct ecryptfs_auth_tok *auth_tok,
+ 	memcpy(crypt_stat->key, auth_tok->session_key.decrypted_key,
+ 			decrypted_key_size);
+ 	crypt_stat->flags |= ECRYPTFS_KEY_VALID;
++
++#ifdef CONFIG_CRYPTO_FIPS
++	/* File encryption key CLEAR! */
++	memset(auth_tok->session_key.decrypted_key, 0, decrypted_key_size);
++	auth_tok->session_key.decrypted_key_size = 0;
++	auth_tok->session_key.flags &= ~ECRYPTFS_CONTAINS_DECRYPTED_KEY;
++#endif
++
+ 	if (unlikely(ecryptfs_verbosity > 0)) {
+ 		ecryptfs_printk(KERN_DEBUG, "FEK of size [%zd]:\n",
+ 				crypt_stat->key_size);
+@@ -1819,13 +1940,27 @@ int ecryptfs_parse_packet_set(struct ecryptfs_crypt_stat *crypt_stat,
+ 	size_t tag_11_packet_size;
+ 	struct key *auth_tok_key = NULL;
+ 	int rc = 0;
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#ifdef CONFIG_SDP
++	char session_key_encryption_key[ECRYPTFS_MAX_KEY_BYTES];
++	int is_integrity_check_for_sdp = 0;
++	u8 ksize = 0;
++	int rz = 0;
++#endif
++#endif
+ 
+ 	INIT_LIST_HEAD(&auth_tok_list);
+ 	/* Parse the header to find as many packets as we can; these will be
+ 	 * added the our &auth_tok_list */
+ 	next_packet_is_auth_tok_packet = 1;
+ 	while (next_packet_is_auth_tok_packet) {
+-		size_t max_packet_size = ((PAGE_CACHE_SIZE - 8) - i);
++		size_t max_packet_size;
++		if ((PAGE_CACHE_SIZE - 8) < i) {
++			printk(KERN_WARNING "%s: Invalid max packet size\n", __func__);
++			rc = -EINVAL;
++			goto out;
++		}
++		max_packet_size = ((PAGE_CACHE_SIZE - 8) - i);
+ 
+ 		switch (src[i]) {
+ 		case ECRYPTFS_TAG_3_PACKET_TYPE:
+@@ -1891,6 +2026,23 @@ int ecryptfs_parse_packet_set(struct ecryptfs_crypt_stat *crypt_stat,
+ 					"(Tag 11 not allowed by itself)\n");
+ 			rc = -EIO;
+ 			goto out_wipe_list;
++			break;
++#ifdef CONFIG_SDP
++		case ECRYPTFS_DEK_PACKET_TYPE:
++			printk("%s() ECRYPTFS_DEK_PACKET_TYPE \n",
++					__func__);
++			rc = parse_dek_packet(
++					(unsigned char *)&src[i], crypt_stat,
++					&packet_size);
++			if (rc) {
++				ecryptfs_printk(KERN_ERR, "Error parsing "
++						"dek packet %d\n", rc);
++			rc = -EIO;
++			goto out_wipe_list;
++			}
++			i += packet_size;
++			break;
++#endif
+ 		default:
+ 			ecryptfs_printk(KERN_DEBUG, "No packet at offset [%zd] "
+ 					"of the file header; hex value of "
+@@ -1959,6 +2111,17 @@ found_matching_auth_tok:
+ 		       sizeof(struct ecryptfs_password));
+ 		up_write(&(auth_tok_key->sem));
+ 		key_put(auth_tok_key);
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#ifdef CONFIG_SDP
++		if((crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++			memcpy(session_key_encryption_key,
++					candidate_auth_tok->token.password.session_key_encryption_key,
++					candidate_auth_tok->token.password.session_key_encryption_key_bytes);
++			is_integrity_check_for_sdp = 1;
++			ksize = candidate_auth_tok->token.password.session_key_encryption_key_bytes;
++		}
++#endif
++#endif
+ 		rc = decrypt_passphrase_encrypted_session_key(
+ 			candidate_auth_tok, crypt_stat);
+ 	} else {
+@@ -1968,7 +2131,13 @@ found_matching_auth_tok:
+ 	}
+ 	if (rc) {
+ 		struct ecryptfs_auth_tok_list_item *auth_tok_list_item_tmp;
+-
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++#ifdef CONFIG_SDP
++		if (is_integrity_check_for_sdp) {
++			memset(session_key_encryption_key, 0, ksize);
++		}
++#endif
++#endif
+ 		ecryptfs_printk(KERN_WARNING, "Error decrypting the "
+ 				"session key for authentication token with sig "
+ 				"[%.*s]; rc = [%d]. Removing auth tok "
+@@ -1989,6 +2158,39 @@ found_matching_auth_tok:
+ 		}
+ 		BUG();
+ 	}
++
++#ifdef CONFIG_SDP
++	if((crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++		rc = ecryptfs_get_sdp_dek(crypt_stat);
++		if (rc) {
++			ecryptfs_printk(KERN_ERR, "Error setting sdp key after parse\n");
++			goto out_wipe_list;
++		}
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++		if(is_integrity_check_for_sdp 
++				&& crypt_stat->flags & ECRYPTFS_ENABLE_HMAC) {//Do integrity check for SDP-FEK
++			unsigned char hmac_hash[FEK_HASH_SIZE];
++			rz = eCryptfs_hmac_sha256(session_key_encryption_key,
++					crypt_stat->key_size,
++					crypt_stat->key,
++					crypt_stat->key_size,
++					hmac_hash);
++			
++			memset(session_key_encryption_key, 0, ksize);
++			
++			if (unlikely(rz)) {
++				ecryptfs_printk(KERN_ERR, "Error Generating Hash for SDP FEK: rz = [%d]\n", rz);
++				goto out_wipe_list;
++			}
++			
++			if (memcmp(crypt_stat->hash, hmac_hash, FEK_HASH_SIZE)) {
++				ecryptfs_printk(KERN_ERR, "SDP FEK Integrity Verification Failed...\n");
++				goto out_wipe_list;
++			}
++		}
++#endif
++	}
++#endif
+ 	rc = ecryptfs_compute_root_iv(crypt_stat);
+ 	if (rc) {
+ 		ecryptfs_printk(KERN_ERR, "Error computing "
+@@ -2249,12 +2451,20 @@ write_tag_3_packet(char *dest, size_t *remaining_bytes,
+ 	};
+ 	int rc = 0;
+ 	size_t enc_key_size = 0;
++#ifdef CONFIG_CRYPTO_FIPS
++	char iv[ECRYPTFS_DEFAULT_IV_BYTES];
++#endif
+ 
+ 	(*packet_size) = 0;
+ 	ecryptfs_from_hex(key_rec->sig, auth_tok->token.password.signature,
+ 			  ECRYPTFS_SIG_SIZE);
++#ifdef CONFIG_CRYPTO_FIPS
++	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
++							crypt_stat->cipher, crypt_stat->mount_crypt_stat->flags);
++#else
+ 	rc = ecryptfs_get_tfm_and_mutex_for_cipher_name(&desc.tfm, &tfm_mutex,
+ 							crypt_stat->cipher);
++#endif
+ 	if (unlikely(rc)) {
+ 		printk(KERN_ERR "Internal error whilst attempting to get "
+ 		       "tfm and mutex for cipher name [%s]; rc = [%d]\n",
+@@ -2316,6 +2526,17 @@ write_tag_3_packet(char *dest, size_t *remaining_bytes,
+ 		ecryptfs_printk(KERN_DEBUG, "Session key encryption key:\n");
+ 		ecryptfs_dump_hex(session_key_encryption_key, 16);
+ 	}
++#ifdef CONFIG_ECRYPTFS_FEK_INTEGRITY
++	if(crypt_stat->flags & ECRYPTFS_ENABLE_HMAC) {
++		rc = eCryptfs_hmac_sha256(session_key_encryption_key, crypt_stat->key_size, 
++				crypt_stat->key, crypt_stat->key_size, crypt_stat->hash);
++		if (rc < 0) {
++			mutex_unlock(tfm_mutex);
++			ecryptfs_printk(KERN_ERR, "Error Generating Hash for FEK : rc = [%d]\n", rc);
++			goto out;
++		}
++	}
++#endif
+ 	rc = virt_to_scatterlist(crypt_stat->key, key_rec->enc_key_size,
+ 				 src_sg, 2);
+ 	if (rc < 1 || rc > 2) {
+@@ -2351,13 +2572,35 @@ write_tag_3_packet(char *dest, size_t *remaining_bytes,
+ 		crypt_stat->key_size);
+ 	ecryptfs_printk(KERN_DEBUG, "Encrypting [%zd] bytes of the salt key\n",
+ 		ecryptfs_get_salt_size_for_cipher(crypt_stat));
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		crypto_blkcipher_get_iv(desc.tfm, iv, ECRYPTFS_DEFAULT_IV_BYTES);
++#endif
+ 	rc = crypto_blkcipher_encrypt(&desc, dst_sg, src_sg,
+ 				      (*key_rec).enc_key_size);
++#ifdef CONFIG_CRYPTO_FIPS
++	if (crypt_stat->mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		crypto_blkcipher_set_iv(desc.tfm, iv, ECRYPTFS_DEFAULT_IV_BYTES);
++	if (rc) {
++		mutex_unlock(tfm_mutex);
++		printk(KERN_ERR "Error encrypting; rc = [%d]\n", rc);
++		goto out;
++	}
++	/* Session key(the key to encrypt file encryption keys) CLEAR! */
++	memset( session_key_encryption_key, 0, ECRYPTFS_MAX_KEY_BYTES );
++	rc = crypto_blkcipher_setkey(desc.tfm, session_key_encryption_key, crypt_stat->key_size);
++	mutex_unlock(tfm_mutex);
++	if (rc) {
++		printk(KERN_ERR "Error(encrypt) Session Key CLEAR in desc.tfm; rc = [%d]\n", rc);
++	}
++	rc = 0;
++#else
+ 	mutex_unlock(tfm_mutex);
+ 	if (rc) {
+ 		printk(KERN_ERR "Error encrypting; rc = [%d]\n", rc);
+ 		goto out;
+ 	}
++#endif
+ 	ecryptfs_printk(KERN_DEBUG, "This should be the encrypted key:\n");
+ 	if (ecryptfs_verbosity > 0) {
+ 		ecryptfs_printk(KERN_DEBUG, "EFEK of size [%zd]:\n",
+@@ -2421,9 +2664,20 @@ encrypted_session_key_set:
+ 	       ECRYPTFS_SALT_SIZE);
+ 	(*packet_size) += ECRYPTFS_SALT_SIZE;	/* salt */
+ 	dest[(*packet_size)++] = 0x60;	/* hash iterations (65536) */
++#ifdef CONFIG_SDP
++	if ((crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE)) {
++		ecryptfs_printk(KERN_DEBUG, "Sensitive file, tag_3 to zeroes\n");
++		memset(&dest[(*packet_size)], 0, key_rec->enc_key_size);
++	} else {
++		memcpy(&dest[(*packet_size)], key_rec->enc_key,
++		       key_rec->enc_key_size);
++	}
++	(*packet_size) += key_rec->enc_key_size;
++#else
+ 	memcpy(&dest[(*packet_size)], key_rec->enc_key,
+ 	       key_rec->enc_key_size);
+ 	(*packet_size) += key_rec->enc_key_size;
++#endif
+ out:
+ 	if (rc)
+ 		(*packet_size) = 0;
+@@ -2508,6 +2762,19 @@ ecryptfs_generate_key_packet_set(char *dest_base,
+ 				goto out_free;
+ 			}
+ 			(*len) += written;
++#ifdef CONFIG_SDP
++			if (crypt_stat->flags & ECRYPTFS_DEK_SDP_ENABLED &&
++				crypt_stat->flags & ECRYPTFS_DEK_IS_SENSITIVE) {
++				rc = write_dek_packet(dest_base + (*len), crypt_stat,
++						&written);
++				if (rc) {
++					ecryptfs_printk(KERN_WARNING, "Error "
++							"writing dek packet\n");
++					goto out_free;
++				}
++				(*len) += written;
++			}
++#endif
+ 		} else if (auth_tok->token_type == ECRYPTFS_PRIVATE_KEY) {
+ 			rc = write_tag_1_packet(dest_base + (*len), &max,
+ 						auth_tok_key, auth_tok,
+diff --git a/fs/ecryptfs/main.c b/fs/ecryptfs/main.c
+index f30e6a35d45a..13a94c6f5760 100644
+--- a/fs/ecryptfs/main.c
++++ b/fs/ecryptfs/main.c
+@@ -39,6 +39,15 @@
+ #include <linux/magic.h>
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_SDP
++#include "mm.h"
++#include "ecryptfs_sdp_chamber.h"
++#endif
++
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++#include <linux/ctype.h>
++#endif
++
+ /**
+  * Module parameter that defines the ecryptfs_verbosity level.
+  */
+@@ -175,6 +184,11 @@ void ecryptfs_put_lower_file(struct inode *inode)
+ 			if (ret)
+ 				pr_err("failed to sync file ret = %d.\n", ret);
+ 		}
++#ifdef CONFIG_SDP
++		if (inode_info->crypt_stat.flags & ECRYPTFS_DEK_IS_SENSITIVE) {
++			ecryptfs_mm_do_sdp_cleanup(inode);
++		}
++#endif
+ 		fput(inode_info->lower_file);
+ 		inode_info->lower_file = NULL;
+ 		mutex_unlock(&inode_info->lower_file_mutex);
+@@ -201,6 +215,19 @@ enum { ecryptfs_opt_sig, ecryptfs_opt_ecryptfs_sig,
+        ecryptfs_opt_fn_cipher, ecryptfs_opt_fn_cipher_key_bytes,
+        ecryptfs_opt_unlink_sigs, ecryptfs_opt_mount_auth_tok_only,
+        ecryptfs_opt_check_dev_ruid,
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++       ecryptfs_opt_enable_filtering,
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++       ecryptfs_opt_enable_cc,
++#endif
++#ifdef CONFIG_SDP
++	ecryptfs_opt_userid, ecryptfs_opt_sdp, ecryptfs_opt_chamber_dirs, ecryptfs_opt_partition_id,
++#endif
++#ifdef CONFIG_DLP
++	   ecryptfs_opt_dlp,
++#endif
++       ecryptfs_opt_base, ecryptfs_opt_type, ecryptfs_opt_label,
+        ecryptfs_opt_err };
+ 
+ static const match_table_t tokens = {
+@@ -218,6 +245,24 @@ static const match_table_t tokens = {
+ 	{ecryptfs_opt_unlink_sigs, "ecryptfs_unlink_sigs"},
+ 	{ecryptfs_opt_mount_auth_tok_only, "ecryptfs_mount_auth_tok_only"},
+ 	{ecryptfs_opt_check_dev_ruid, "ecryptfs_check_dev_ruid"},
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	{ecryptfs_opt_enable_filtering, "ecryptfs_enable_filtering=%s"},
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++	{ecryptfs_opt_enable_cc, "ecryptfs_enable_cc"},
++#endif
++#ifdef CONFIG_SDP
++	{ecryptfs_opt_chamber_dirs, "chamber=%s"},
++	{ecryptfs_opt_userid, "userid=%s"},
++    {ecryptfs_opt_sdp, "sdp_enabled"},
++    {ecryptfs_opt_partition_id, "partition_id=%u"},
++#endif
++#ifdef CONFIG_DLP
++	{ecryptfs_opt_dlp, "dlp_enabled"},
++#endif
++	{ecryptfs_opt_base, "base=%s"},
++	{ecryptfs_opt_type, "type=%s"},
++	{ecryptfs_opt_label, "label=%s"},
+ 	{ecryptfs_opt_err, NULL}
+ };
+ 
+@@ -257,7 +302,72 @@ static void ecryptfs_init_mount_crypt_stat(
+ 	INIT_LIST_HEAD(&mount_crypt_stat->global_auth_tok_list);
+ 	mutex_init(&mount_crypt_stat->global_auth_tok_list_mutex);
+ 	mount_crypt_stat->flags |= ECRYPTFS_MOUNT_CRYPT_STAT_INITIALIZED;
++
++#ifdef CONFIG_SDP
++	spin_lock_init(&mount_crypt_stat->chamber_dir_list_lock);
++	INIT_LIST_HEAD(&mount_crypt_stat->chamber_dir_list);
++
++	mount_crypt_stat->partition_id = -1;
++#endif
++}
++
++static void ecryptfs_init_propagate_stat(
++	struct ecryptfs_propagate_stat *propagate_stat)
++{
++	memset((void *)propagate_stat, 0,
++			sizeof(struct ecryptfs_propagate_stat));
++	propagate_stat->propagate_type = TYPE_E_NONE;
++}
++
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++static int parse_enc_file_filter_parms(
++	struct ecryptfs_mount_crypt_stat *mcs, char *str)
++{
++	char *token = NULL;
++	int count = 0;
++	mcs->max_name_filter_len = 0;
++	while ((token = strsep(&str, "|")) != NULL) {
++		if (count >= ENC_NAME_FILTER_MAX_INSTANCE)
++			return -1;
++		strncpy(mcs->enc_filter_name[count++],
++			token, ENC_NAME_FILTER_MAX_LEN);
++		if (mcs->max_name_filter_len < strlen(token))
++			mcs->max_name_filter_len = strlen(token);
++	}
++	return 0;
++}
++
++static int parse_enc_ext_filter_parms(
++	struct ecryptfs_mount_crypt_stat *mcs, char *str)
++{
++	char *token = NULL;
++	int count = 0;
++	while ((token = strsep(&str, "|")) != NULL) {
++		if (count >= ENC_EXT_FILTER_MAX_INSTANCE)
++			return -1;
++		strncpy(mcs->enc_filter_ext[count++],
++			token, ENC_EXT_FILTER_MAX_LEN);
++	}
++	return 0;
++}
++
++static int parse_enc_filter_parms(
++	struct ecryptfs_mount_crypt_stat *mcs, char *str)
++{
++	char *token = NULL;
++	if (!strcmp("*", str)) {
++		mcs->flags |= ECRYPTFS_ENABLE_NEW_PASSTHROUGH;
++		return 0;
++	}
++	token = strsep(&str, ":");
++	if (token != NULL)
++		parse_enc_file_filter_parms(mcs, token);
++	token = strsep(&str, ":");
++	if (token != NULL)
++		parse_enc_ext_filter_parms(mcs, token);
++	return 0;
+ }
++#endif
+ 
+ /**
+  * ecryptfs_parse_options
+@@ -293,6 +403,8 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 	int fn_cipher_key_bytes_set = 0;
+ 	struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
+ 		&sbi->mount_crypt_stat;
++	struct ecryptfs_propagate_stat *propagate_stat =
++		&sbi->propagate_stat;
+ 	substring_t args[MAX_OPT_ARGS];
+ 	int token;
+ 	char *sig_src;
+@@ -304,8 +416,16 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 	char *fnek_src;
+ 	char *cipher_key_bytes_src;
+ 	char *fn_cipher_key_bytes_src;
++	char *base_path_src;
++	char *base_path_dst;
++	char *propagate_type;
++	char *label_src;
++	char *label_dst;
+ 	u8 cipher_code;
+ 	unsigned char final[2*ECRYPTFS_MAX_CIPHER_NAME_SIZE+1];
++#ifdef CONFIG_CRYPTO_FIPS
++	char cipher_mode[ECRYPTFS_MAX_CIPHER_MODE_SIZE+1] = ECRYPTFS_AES_ECB_MODE;
++#endif
+ 
+ 	*check_ruid = 0;
+ 
+@@ -314,6 +434,7 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 		goto out;
+ 	}
+ 	ecryptfs_init_mount_crypt_stat(mount_crypt_stat);
++	ecryptfs_init_propagate_stat(propagate_stat);
+ 	while ((p = strsep(&options, ",")) != NULL) {
+ 		if (!*p)
+ 			continue;
+@@ -418,6 +539,102 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 		case ecryptfs_opt_check_dev_ruid:
+ 			*check_ruid = 1;
+ 			break;
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++		case ecryptfs_opt_enable_filtering:
++			rc = parse_enc_filter_parms(mount_crypt_stat,
++							 args[0].from);
++			if (rc) {
++				printk(KERN_ERR "Error attempting to parse encryption "
++							"filtering parameters.\n");
++				rc = -EINVAL;
++				goto out;
++			}
++			mount_crypt_stat->flags |= ECRYPTFS_ENABLE_FILTERING;
++			break;
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++		case ecryptfs_opt_enable_cc:
++			mount_crypt_stat->flags |= ECRYPTFS_ENABLE_CC;
++			strncpy(cipher_mode, ECRYPTFS_AES_CBC_MODE, ECRYPTFS_MAX_CIPHER_MODE_SIZE+1);
++			break;
++#endif
++#ifdef CONFIG_SDP
++		case ecryptfs_opt_userid: {
++			char *userid_src = args[0].from;
++			int userid =
++				(int)simple_strtol(userid_src,
++						&userid_src, 0);
++			sbi->userid = userid;
++			mount_crypt_stat->userid = userid;
++			/*
++			 * Enabling SDP by default for Knox container.
++			 */
++			mount_crypt_stat->flags |= ECRYPTFS_MOUNT_SDP_ENABLED;
++			}
++			break;
++		case ecryptfs_opt_sdp:
++			mount_crypt_stat->flags |= ECRYPTFS_MOUNT_SDP_ENABLED;
++			break;
++		case ecryptfs_opt_chamber_dirs: {
++			char *chamber_dirs = args[0].from;
++			char *token = NULL;
++
++			/**
++			 * chamber directories by mount-option.
++			 * The userid in the mount option is used as engine_id
++			 *
++			 * TODO : This won't work when chamber_dirs mount option comes before
++			 * user_id option.
++			 */
++			printk("%s : chamber dirs : %s\n", __func__, chamber_dirs);
++			while ((token = strsep(&chamber_dirs, "|")) != NULL)
++				if(!is_chamber_directory(mount_crypt_stat, (const unsigned char *)token, NULL))
++					add_chamber_directory(mount_crypt_stat,
++					        mount_crypt_stat->userid, (const unsigned char *)token);
++		}
++		break;
++		case ecryptfs_opt_partition_id: {
++            char *partition_id_str = args[0].from;
++            mount_crypt_stat->partition_id =
++                (int)simple_strtol(partition_id_str,
++                           &partition_id_str, 0);
++            printk("%s : partition_id : %d", __func__, mount_crypt_stat->partition_id);
++		}
++		break;
++#endif
++#ifdef CONFIG_DLP
++		case ecryptfs_opt_dlp:
++			mount_crypt_stat->flags |= ECRYPTFS_MOUNT_DLP_ENABLED;
++		break;
++#endif
++		case ecryptfs_opt_base:
++			base_path_src = args[0].from;
++			base_path_dst = propagate_stat->base_path;
++			strncpy(base_path_dst, base_path_src, ECRYPTFS_BASE_PATH_SIZE);
++			break;
++		case ecryptfs_opt_type:
++			propagate_type = match_strdup(&args[0]);
++			if (!propagate_type)
++				return -ENOMEM;
++			if (!strncmp(propagate_type, "default", strlen("default")))
++				propagate_stat->propagate_type = TYPE_E_DEFAULT;
++			else if (!strncmp(propagate_type, "read", strlen("read")))
++				propagate_stat->propagate_type = TYPE_E_READ;
++			else if (!strncmp(propagate_type, "write", strlen("write")))
++				propagate_stat->propagate_type = TYPE_E_WRITE;
++			else {
++				printk(KERN_WARNING
++					  "%s: eCryptfs: unrecognized option [type=%s]\n",
++					  __func__, propagate_type);
++				propagate_stat->propagate_type = TYPE_E_NONE;
++			}
++			kfree(propagate_type);
++			break;
++		case ecryptfs_opt_label:
++			label_src = args[0].from;
++			label_dst = propagate_stat->label;
++			strncpy(label_dst, label_src, ECRYPTFS_LABEL_SIZE);
++			break;
+ 		case ecryptfs_opt_err:
+ 		default:
+ 			printk(KERN_WARNING
+@@ -460,6 +677,16 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 				final, sizeof(final)),
+ 		mount_crypt_stat->global_default_cipher_key_size);
+ 	if (!cipher_code) {
++#ifdef __aarch64__
++		ecryptfs_printk(
++			KERN_ERR,
++			"eCryptfs doesn't support cipher: %s and key size %lu",
++			ecryptfs_get_full_cipher(
++				mount_crypt_stat->global_default_cipher_name,
++				mount_crypt_stat->global_default_cipher_mode,
++				final, sizeof(final)),
++			mount_crypt_stat->global_default_cipher_key_size);
++#else
+ 		ecryptfs_printk(
+ 			KERN_ERR,
+ 			"eCryptfs doesn't support cipher: %s and key size %lu",
+@@ -468,11 +695,54 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 				mount_crypt_stat->global_default_cipher_mode,
+ 				final, sizeof(final)),
+ 			(long unsigned int)(mount_crypt_stat->global_default_cipher_key_size));
++#endif
+ 		rc = -EINVAL;
+ 		goto out;
+ 	}
+ 
+ 	mutex_lock(&key_tfm_list_mutex);
++#ifdef CONFIG_CRYPTO_FIPS
++	if (!ecryptfs_tfm_exists(mount_crypt_stat->global_default_cipher_name, cipher_mode,
++			NULL)) {
++
++		rc = ecryptfs_add_new_key_tfm(
++			NULL, mount_crypt_stat->global_default_cipher_name,
++			mount_crypt_stat->global_default_cipher_key_size,
++			mount_crypt_stat->flags);
++		if (rc) {
++			printk(KERN_ERR "Error attempting to initialize "
++			       "cipher with name = [%s] and key size = [%td]; "
++			       "rc = [%d]\n",
++			       mount_crypt_stat->global_default_cipher_name,
++			       mount_crypt_stat->global_default_cipher_key_size,
++			       rc);
++			rc = -EINVAL;
++			mutex_unlock(&key_tfm_list_mutex);
++			goto out;
++		}
++	}
++
++	if ((mount_crypt_stat->flags & ECRYPTFS_GLOBAL_ENCRYPT_FILENAMES)
++		&& !ecryptfs_tfm_exists(
++			mount_crypt_stat->global_default_fn_cipher_name, cipher_mode, NULL)) {
++		rc = ecryptfs_add_new_key_tfm(
++			NULL, mount_crypt_stat->global_default_fn_cipher_name,
++			mount_crypt_stat->global_default_fn_cipher_key_bytes,
++			mount_crypt_stat->flags);
++
++		if (rc) {
++			printk(KERN_ERR "Error attempting to initialize "
++				   "cipher with name = [%s] and key size = [%td]; "
++				   "rc = [%d]\n",
++				   mount_crypt_stat->global_default_fn_cipher_name,
++				   mount_crypt_stat->global_default_fn_cipher_key_bytes,
++				   rc);
++			rc = -EINVAL;
++			mutex_unlock(&key_tfm_list_mutex);
++			goto out;
++		}
++	}
++#else
+ 	if (!ecryptfs_tfm_exists(mount_crypt_stat->global_default_cipher_name,
+ 				 NULL)) {
+ 		rc = ecryptfs_add_new_key_tfm(
+@@ -508,6 +778,7 @@ static int ecryptfs_parse_options(struct ecryptfs_sb_info *sbi, char *options,
+ 			goto out;
+ 		}
+ 	}
++#endif
+ 	mutex_unlock(&key_tfm_list_mutex);
+ 	rc = ecryptfs_init_global_auth_toks(mount_crypt_stat);
+ 	if (rc)
+@@ -531,7 +802,7 @@ static struct file_system_type ecryptfs_fs_type;
+ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags,
+ 			const char *dev_name, void *raw_data)
+ {
+-	struct super_block *s;
++	struct super_block *s, *lower_sb;
+ 	struct ecryptfs_sb_info *sbi;
+ 	struct ecryptfs_mount_crypt_stat *mount_crypt_stat;
+ 	struct ecryptfs_dentry_info *root_info;
+@@ -547,6 +818,10 @@ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags
+ 		goto out;
+ 	}
+ 
++#ifdef CONFIG_SDP
++	sbi->userid = -1;
++#endif
++
+ 	rc = ecryptfs_parse_options(sbi, raw_data, &check_ruid);
+ 	if (rc) {
+ 		err = "Error parsing options";
+@@ -567,9 +842,13 @@ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags
+ 	ecryptfs_set_superblock_private(s, sbi);
+ 	s->s_bdi = &sbi->bdi;
+ 
++	if (sbi->propagate_stat.propagate_type != TYPE_E_NONE)
++	s->s_op = &ecryptfs_multimount_sops;
++	else
++	s->s_op = &ecryptfs_sops;
++	
+ 	/* ->kill_sb() will take care of sbi after that point */
+ 	sbi = NULL;
+-	s->s_op = &ecryptfs_sops;
+ 	s->s_d_op = &ecryptfs_dops;
+ 
+ 	err = "Reading sb failed";
+@@ -595,6 +874,8 @@ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags
+ 		goto out_free;
+ 	}
+ 
++	lower_sb = path.dentry->d_sb;
++	atomic_inc(&lower_sb->s_active);
+ 	ecryptfs_set_superblock_lower(s, path.dentry->d_sb);
+ 
+ 
+@@ -632,18 +913,18 @@ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags
+ 	inode = ecryptfs_get_inode(path.dentry->d_inode, s);
+ 	rc = PTR_ERR(inode);
+ 	if (IS_ERR(inode))
+-		goto out_free;
++		goto out_sput;
+ 
+ 	s->s_root = d_make_root(inode);
+ 	if (!s->s_root) {
+ 		rc = -ENOMEM;
+-		goto out_free;
++		goto out_sput;
+ 	}
+ 
+ 	rc = -ENOMEM;
+ 	root_info = kmem_cache_zalloc(ecryptfs_dentry_info_cache, GFP_KERNEL);
+ 	if (!root_info)
+-		goto out_free;
++		goto out_sput;
+ 
+ 	/* ->kill_sb() will take care of root_info */
+ 	ecryptfs_set_dentry_private(s->s_root, root_info);
+@@ -652,6 +933,8 @@ static struct dentry *ecryptfs_mount(struct file_system_type *fs_type, int flags
+ 	s->s_flags |= MS_ACTIVE;
+ 	return dget(s->s_root);
+ 
++out_sput:
++	atomic_dec(&lower_sb->s_active);
+ out_free:
+ 	path_put(&path);
+ out1:
+@@ -677,6 +960,9 @@ static void ecryptfs_kill_block_super(struct super_block *sb)
+ 	kill_anon_super(sb);
+ 	if (!sb_info)
+ 		return;
++	if (sb_info->wsi_sb)
++		atomic_dec(&sb_info->wsi_sb->s_active);
++
+ 	ecryptfs_destroy_mount_crypt_stat(&sb_info->mount_crypt_stat);
+ 	bdi_destroy(&sb_info->bdi);
+ 	kmem_cache_free(ecryptfs_sb_info_cache, sb_info);
+diff --git a/fs/ecryptfs/mmap.c b/fs/ecryptfs/mmap.c
+index 34537f791b2c..cfafc63184d7 100644
+--- a/fs/ecryptfs/mmap.c
++++ b/fs/ecryptfs/mmap.c
+@@ -66,6 +66,35 @@ static int ecryptfs_writepage(struct page *page, struct writeback_control *wbc)
+ {
+ 	int rc;
+ 
++	// WTL_EDM_START
++	/* MDM 3.1 START */
++	struct inode *inode;
++	struct ecryptfs_crypt_stat *crypt_stat;
++
++	inode = page->mapping->host;
++	crypt_stat = &ecryptfs_inode_to_private(inode)->crypt_stat;
++	if (!(crypt_stat->flags & ECRYPTFS_ENCRYPTED)) {
++		size_t size;
++		loff_t file_size = i_size_read(inode);
++		pgoff_t end_page_index = file_size >> PAGE_CACHE_SHIFT;
++		if (end_page_index < page->index)
++			size = 0;
++		else if (end_page_index == page->index)
++			size = file_size & ~PAGE_CACHE_MASK;
++		else
++			size = PAGE_CACHE_SIZE;
++
++		rc = ecryptfs_write_lower_page_segment(inode, page, 0, size);
++		if (unlikely(rc)) {
++			ecryptfs_printk(KERN_WARNING, "Error write ""page (upper index [0x%.16lx])\n", page->index);
++			ClearPageUptodate(page);
++		} else
++			SetPageUptodate(page);
++		goto out;
++	}
++	/* MDM 3.1 END */
++	// WTL_EDM_END
++
+ 	rc = ecryptfs_encrypt_page(page);
+ 	if (rc) {
+ 		ecryptfs_printk(KERN_WARNING, "Error encrypting "
+diff --git a/fs/ecryptfs/super.c b/fs/ecryptfs/super.c
+index 25e436ddcf8e..2f4bf18fa47e 100644
+--- a/fs/ecryptfs/super.c
++++ b/fs/ecryptfs/super.c
+@@ -34,6 +34,10 @@
+ #include <linux/magic.h>
+ #include "ecryptfs_kernel.h"
+ 
++#ifdef CONFIG_SDP
++#include "ecryptfs_dek.h"
++#endif
++
+ struct kmem_cache *ecryptfs_inode_info_cache;
+ 
+ /**
+@@ -60,6 +64,10 @@ static struct inode *ecryptfs_alloc_inode(struct super_block *sb)
+ 	mutex_init(&inode_info->lower_file_mutex);
+ 	atomic_set(&inode_info->lower_file_count, 0);
+ 	inode_info->lower_file = NULL;
++#ifdef CONFIG_SDP
++	// get userid from super block
++	inode_info->crypt_stat.engine_id = -1;
++#endif
+ 	inode = &inode_info->vfs_inode;
+ out:
+ 	return inode;
+@@ -154,6 +162,8 @@ static int ecryptfs_show_options(struct seq_file *m, struct dentry *root)
+ 	struct super_block *sb = root->d_sb;
+ 	struct ecryptfs_mount_crypt_stat *mount_crypt_stat =
+ 		&ecryptfs_superblock_to_private(sb)->mount_crypt_stat;
++	struct ecryptfs_propagate_stat *propagate_stat =
++		&ecryptfs_superblock_to_private(sb)->propagate_stat;
+ 	struct ecryptfs_global_auth_tok *walker;
+ 	unsigned char final[2*ECRYPTFS_MAX_CIPHER_NAME_SIZE+1];
+ 
+@@ -169,7 +179,23 @@ static int ecryptfs_show_options(struct seq_file *m, struct dentry *root)
+ 			seq_printf(m, ",ecryptfs_sig=%s", walker->sig);
+ 	}
+ 	mutex_unlock(&mount_crypt_stat->global_auth_tok_list_mutex);
++#ifdef CONFIG_SDP
++	seq_printf(m, ",userid=%d", mount_crypt_stat->userid);
++
++	if (mount_crypt_stat->flags & ECRYPTFS_MOUNT_SDP_ENABLED){
++		seq_printf(m, ",sdp_enabled");
++	}
+ 
++	if (mount_crypt_stat->partition_id >= 0){
++	    seq_printf(m, ",partition_id=%d", mount_crypt_stat->partition_id);
++	}
++#endif
++
++#ifdef CONFIG_DLP
++	if (mount_crypt_stat->flags & ECRYPTFS_MOUNT_DLP_ENABLED){
++		seq_printf(m, ",dlp_enabled");
++	}
++#endif
+ 	seq_printf(m, ",ecryptfs_cipher=%s",
+ 			ecryptfs_get_full_cipher(
+ 				mount_crypt_stat->global_default_cipher_name,
+@@ -179,6 +205,14 @@ static int ecryptfs_show_options(struct seq_file *m, struct dentry *root)
+ 	if (mount_crypt_stat->global_default_cipher_key_size)
+ 		seq_printf(m, ",ecryptfs_key_bytes=%zd",
+ 			   mount_crypt_stat->global_default_cipher_key_size);
++#ifdef CONFIG_WTL_ENCRYPTION_FILTER
++	if (mount_crypt_stat->flags & ECRYPTFS_ENABLE_FILTERING)
++		seq_printf(m, ",ecryptfs_enable_filtering");
++#endif
++#ifdef CONFIG_CRYPTO_FIPS
++	if (mount_crypt_stat->flags & ECRYPTFS_ENABLE_CC)
++		seq_printf(m, ",ecryptfs_enable_cc");
++#endif
+ 	if (mount_crypt_stat->flags & ECRYPTFS_PLAINTEXT_PASSTHROUGH_ENABLED)
+ 		seq_printf(m, ",ecryptfs_passthrough");
+ 	if (mount_crypt_stat->flags & ECRYPTFS_XATTR_METADATA_ENABLED)
+@@ -190,14 +224,92 @@ static int ecryptfs_show_options(struct seq_file *m, struct dentry *root)
+ 	if (mount_crypt_stat->flags & ECRYPTFS_GLOBAL_MOUNT_AUTH_TOK_ONLY)
+ 		seq_printf(m, ",ecryptfs_mount_auth_tok_only");
+ 
++	seq_printf(m, ",base=%s", propagate_stat->base_path);
++	if (propagate_stat->propagate_type == TYPE_E_DEFAULT)
++		seq_printf(m, ",type=default");
++	else if (propagate_stat->propagate_type == TYPE_E_READ)
++		seq_printf(m, ",type=read");
++	else if (propagate_stat->propagate_type == TYPE_E_WRITE)
++		seq_printf(m, ",type=write");
++	seq_printf(m, ",label=%s", propagate_stat->label);
++
+ 	return 0;
+ }
+ 
++static long ecryptfs_propagate_lookup(struct super_block *sb, char *pathname){
++	int ret = 0;
++	char *propagate_path;
++	struct ecryptfs_sb_info *sbi;
++	struct ecryptfs_propagate_stat *stat;
++	struct path sibling_path;
++	const struct cred *saved_cred = NULL;
++
++	sbi = ecryptfs_superblock_to_private(sb);
++	stat = &sbi->propagate_stat;
++	ECRYPTFS_OVERRIDE_ROOT_CRED(saved_cred);
++	propagate_path = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (!propagate_path) {
++		ECRYPTFS_REVERT_CRED(saved_cred);
++		return -ENOMEM;
++	}
++	if (stat->propagate_type != TYPE_E_NONE && stat->propagate_type != TYPE_E_DEFAULT) {
++		snprintf(propagate_path, PATH_MAX, "%s/%s/%s/%s",
++				stat->base_path, "default", stat->label, pathname);
++		ret = (long)kern_path(propagate_path, LOOKUP_FOLLOW, &sibling_path);
++		if (!ret) {
++			path_put(&sibling_path);
++		}
++	}
++
++	if (stat->propagate_type != TYPE_E_NONE && stat->propagate_type != TYPE_E_READ) {
++		snprintf(propagate_path, PATH_MAX, "%s/%s/%s/%s",
++				stat->base_path, "read", stat->label, pathname);
++		ret = (long)kern_path(propagate_path, LOOKUP_FOLLOW, &sibling_path);
++		if (!ret) {
++			path_put(&sibling_path);
++		}
++	}
++
++	if (stat->propagate_type != TYPE_E_NONE && stat->propagate_type != TYPE_E_WRITE) {
++		snprintf(propagate_path, PATH_MAX, "%s/%s/%s/%s",
++				stat->base_path, "write", stat->label, pathname);
++		ret = (long)kern_path(propagate_path, LOOKUP_FOLLOW, &sibling_path);
++		if (!ret) {
++			path_put(&sibling_path);
++		}
++	}
++
++	if (stat->propagate_type != TYPE_E_NONE) {
++		snprintf(propagate_path, PATH_MAX, "/storage/%s/%s",
++				stat->label, pathname);
++		ret = (long)kern_path(propagate_path, LOOKUP_FOLLOW, &sibling_path);
++		if (!ret) {
++			path_put(&sibling_path);
++		}
++	}
++	ECRYPTFS_REVERT_CRED(saved_cred);
++	kfree(propagate_path);
++	return ret;
++}
++
+ const struct super_operations ecryptfs_sops = {
+ 	.alloc_inode = ecryptfs_alloc_inode,
+ 	.destroy_inode = ecryptfs_destroy_inode,
+ 	.statfs = ecryptfs_statfs,
+ 	.remount_fs = NULL,
+ 	.evict_inode = ecryptfs_evict_inode,
+-	.show_options = ecryptfs_show_options
++	.show_options = ecryptfs_show_options,
++	.drop_inode = generic_delete_inode
++
++};
++
++const struct super_operations ecryptfs_multimount_sops = {
++	.alloc_inode = ecryptfs_alloc_inode,
++	.destroy_inode = ecryptfs_destroy_inode,
++	.statfs = ecryptfs_statfs,
++	.remount_fs = NULL,
++	.evict_inode = ecryptfs_evict_inode,
++	.show_options = ecryptfs_show_options,
++	.drop_inode = generic_delete_inode,
++	.unlink_callback = ecryptfs_propagate_lookup
+ };
+diff --git a/security/Makefile b/security/Makefile
+index 85028a48e99b..13e8e58abf09 100644
+--- a/security/Makefile
++++ b/security/Makefile
+@@ -27,6 +27,10 @@ obj-$(CONFIG_SECURITY_YAMA)		+= yama/
+ obj-$(CONFIG_ARCH_MSM)		        += pfe/
+ obj-$(CONFIG_CGROUP_DEVICE)		+= device_cgroup.o
+ 
++# Knox SDP / DLP
++obj-$(CONFIG_SDP) += sdp/
++obj-$(CONFIG_SDP) += sdp/built-in.o
++
+ # Object integrity file lists
+ subdir-$(CONFIG_INTEGRITY)		+= integrity
+ obj-$(CONFIG_INTEGRITY)			+= integrity/

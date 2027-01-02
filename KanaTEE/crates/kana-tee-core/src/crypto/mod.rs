@@ -41,6 +41,24 @@ pub trait CryptoProvider: Send + Sync {
         ciphertext: &[u8],
     ) -> Result<Vec<u8>>;
 
+    /// AES-GCM with a 128-, 192-, or 256-bit key (Keymaster imported keys).
+    fn aes_gcm_seal(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// AES-GCM open with a 128-, 192-, or 256-bit key.
+    fn aes_gcm_open(
+        &self,
+        key: &[u8],
+        nonce: &[u8; AES_GCM_NONCE_LEN],
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>>;
+
     /// RFC 5869 HKDF-SHA256 (extract + expand).
     fn hkdf_sha256(
         &self,

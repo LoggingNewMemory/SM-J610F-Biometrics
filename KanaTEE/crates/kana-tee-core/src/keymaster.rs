@@ -42,8 +42,15 @@ impl KeyAlgorithm {
         }
     }
 
-    fn key_len(self) -> usize {
+    fn default_key_len(self) -> usize {
         KEY_MATERIAL_LEN
+    }
+
+    fn allows_material_len(self, len: usize) -> bool {
+        match self {
+            KeyAlgorithm::Aes256Gcm => matches!(len, 16 | 24 | 32),
+            KeyAlgorithm::HmacSha256 => matches!(len, 16 | 24 | 32 | 64),
+        }
     }
 }
 
@@ -242,7 +249,7 @@ impl SoftwareKeymaster {
 
         let sealed = SealedBlob::from_bytes(&bytes[2..])?;
         let material = Zeroizing::new(self.sealer.open(&sealed, &Self::aad(id))?);
-        if material.len() != algorithm.key_len() {
+        if !algorithm.allows_material_len(material.len()) {
             return Err(KanaError::Crypto("key material has wrong length".into()));
         }
         Ok(KeyRecord {
@@ -328,7 +335,7 @@ impl KeymasterService for SoftwareKeymaster {
                 break;
             }
         }
-        let mut material = Zeroizing::new(vec![0u8; params.algorithm.key_len()]);
+        let mut material = Zeroizing::new(vec![0u8; params.algorithm.default_key_len()]);
         self.crypto.fill_random(&mut material)?;
 
         let record = KeyRecord {
@@ -352,10 +359,11 @@ impl KeymasterService for SoftwareKeymaster {
         if record.params.algorithm != KeyAlgorithm::Aes256Gcm {
             return Err(KanaError::InvalidInput("key is not an AES-GCM key"));
         }
-        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
         let mut nonce = [0u8; AES_GCM_NONCE_LEN];
         self.crypto.fill_random(&mut nonce)?;
-        let ciphertext = self.crypto.aes256_gcm_seal(&key, &nonce, aad, plaintext)?;
+        let ciphertext = self
+            .crypto
+            .aes_gcm_seal(record.material.as_slice(), &nonce, aad, plaintext)?;
         let mut out = Vec::with_capacity(AES_GCM_NONCE_LEN + ciphertext.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ciphertext);
@@ -370,11 +378,10 @@ impl KeymasterService for SoftwareKeymaster {
         if ciphertext.len() < AES_GCM_NONCE_LEN + 16 {
             return Err(KanaError::InvalidInput("ciphertext too short"));
         }
-        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
         let mut nonce = [0u8; AES_GCM_NONCE_LEN];
         nonce.copy_from_slice(&ciphertext[..AES_GCM_NONCE_LEN]);
         self.crypto
-            .aes256_gcm_open(&key, &nonce, aad, &ciphertext[AES_GCM_NONCE_LEN..])
+            .aes_gcm_open(record.material.as_slice(), &nonce, aad, &ciphertext[AES_GCM_NONCE_LEN..])
     }
 
     fn sign(&self, id: &KeyId, data: &[u8]) -> Result<Vec<u8>> {
@@ -411,9 +418,9 @@ impl KeymasterService for SoftwareKeymaster {
         if nonce.len() != AES_GCM_NONCE_LEN {
             return Err(KanaError::InvalidInput("AES-GCM nonce must be 12 bytes"));
         }
-        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
         let nonce: [u8; AES_GCM_NONCE_LEN] = nonce.try_into().unwrap();
-        self.crypto.aes256_gcm_seal(&key, &nonce, aad, plaintext)
+        self.crypto
+            .aes_gcm_seal(record.material.as_slice(), &nonce, aad, plaintext)
     }
 
     fn decrypt_with_nonce(
@@ -433,9 +440,9 @@ impl KeymasterService for SoftwareKeymaster {
         if ciphertext.len() < 16 {
             return Err(KanaError::InvalidInput("ciphertext too short"));
         }
-        let key: [u8; 32] = record.material.as_slice().try_into().unwrap();
         let nonce: [u8; AES_GCM_NONCE_LEN] = nonce.try_into().unwrap();
-        self.crypto.aes256_gcm_open(&key, &nonce, aad, ciphertext)
+        self.crypto
+            .aes_gcm_open(record.material.as_slice(), &nonce, aad, ciphertext)
     }
 
     fn import_key(&self, params: &KeyParams, material: &[u8]) -> Result<KeyId> {
@@ -444,7 +451,7 @@ impl KeymasterService for SoftwareKeymaster {
                 "at least one key purpose is required",
             ));
         }
-        if material.len() != params.algorithm.key_len() {
+        if !params.algorithm.allows_material_len(material.len()) {
             return Err(KanaError::InvalidInput("imported key has wrong length"));
         }
         let mut id = [0u8; 16];

@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use crate::abi::*;
 use crate::params::*;
 
-const AES_KEY_BYTES: usize = 32;
 const NONCE_LEN: usize = 12;
 
 #[derive(Clone, Debug)]
@@ -71,7 +70,10 @@ impl KeymasterContext {
         if key_blob.is_null() {
             return KM_ERROR_OUTPUT_PARAMETER_NULL;
         }
-        let metadata = match self.prepare_metadata(params, KM_ORIGIN_GENERATED) {
+        if find_u32(params, KM_TAG_KEY_SIZE).unwrap_or(256) != 256 {
+            return KM_ERROR_UNSUPPORTED_KEY_SIZE;
+        }
+        let metadata = match self.prepare_metadata(params, KM_ORIGIN_GENERATED, None) {
             Ok(m) => m,
             Err(err) => return err,
         };
@@ -148,20 +150,26 @@ impl KeymasterContext {
         if key_format != KM_KEY_FORMAT_RAW {
             return KM_ERROR_UNSUPPORTED_KEY_FORMAT;
         }
-        if key_data.len() != AES_KEY_BYTES {
-            return KM_ERROR_UNSUPPORTED_KEY_SIZE;
-        }
         let algorithm = match find_u32(params, KM_TAG_ALGORITHM) {
             Some(value @ (KM_ALGORITHM_AES | KM_ALGORITHM_HMAC)) => value,
             _ => return KM_ERROR_UNSUPPORTED_ALGORITHM,
         };
-        let mut metadata = match self.prepare_metadata(params, KM_ORIGIN_IMPORTED) {
+        let key_len_ok = match algorithm {
+            KM_ALGORITHM_AES => matches!(key_data.len(), 16 | 24 | 32),
+            KM_ALGORITHM_HMAC => matches!(key_data.len(), 16 | 24 | 32 | 64),
+            _ => false,
+        };
+        if !key_len_ok {
+            return KM_ERROR_UNSUPPORTED_KEY_SIZE;
+        }
+        let metadata = match self.prepare_metadata(
+            params,
+            KM_ORIGIN_IMPORTED,
+            Some((key_data.len() * 8) as u32),
+        ) {
             Ok(m) => m,
             Err(err) => return err,
         };
-        if !has_tag(&metadata, KM_TAG_KEY_SIZE) {
-            metadata.push(OwnedParam::u32(KM_TAG_KEY_SIZE, 256));
-        }
         let purposes = find_all_u32(&metadata, KM_TAG_PURPOSE);
         let purpose_names = match purpose_names(&purposes) {
             Ok(names) => names,
@@ -558,13 +566,16 @@ impl KeymasterContext {
         &self,
         params: &[OwnedParam],
         origin: u32,
+        key_size_override: Option<u32>,
     ) -> Result<Vec<OwnedParam>, c_int> {
         let algorithm = find_u32(params, KM_TAG_ALGORITHM).ok_or(KM_ERROR_UNSUPPORTED_ALGORITHM)?;
         let purposes = find_all_u32(params, KM_TAG_PURPOSE);
         purpose_names(&purposes)?;
-        let key_size = find_u32(params, KM_TAG_KEY_SIZE).unwrap_or(256);
+        let key_size = key_size_override
+            .or_else(|| find_u32(params, KM_TAG_KEY_SIZE))
+            .unwrap_or(256);
         if algorithm == KM_ALGORITHM_AES {
-            if key_size != 256 {
+            if !matches!(key_size, 128 | 192 | 256) {
                 return Err(KM_ERROR_UNSUPPORTED_KEY_SIZE);
             }
             if !find_all_u32(params, KM_TAG_BLOCK_MODE).contains(&KM_MODE_GCM) {
@@ -582,7 +593,7 @@ impl KeymasterContext {
                 }
             }
         } else if algorithm == KM_ALGORITHM_HMAC {
-            if key_size != 256 {
+            if !matches!(key_size, 128 | 192 | 256 | 512) {
                 return Err(KM_ERROR_UNSUPPORTED_KEY_SIZE);
             }
             if find_all_u32(params, KM_TAG_DIGEST)
@@ -604,6 +615,7 @@ impl KeymasterContext {
                         | KM_TAG_CREATION_DATETIME
                         | KM_TAG_OS_VERSION
                         | KM_TAG_OS_PATCHLEVEL
+                        | KM_TAG_KEY_SIZE
                         | KM_TAG_BLOB_USAGE_REQUIREMENTS
                 )
             })
@@ -613,9 +625,7 @@ impl KeymasterContext {
         let os_version = state.os_version;
         let os_patch_level = state.os_patch_level;
         drop(state);
-        if !has_tag(&metadata, KM_TAG_KEY_SIZE) {
-            metadata.push(OwnedParam::u32(KM_TAG_KEY_SIZE, key_size));
-        }
+        metadata.push(OwnedParam::u32(KM_TAG_KEY_SIZE, key_size));
         metadata.push(OwnedParam::u32(KM_TAG_ORIGIN, origin));
         metadata.push(OwnedParam::u64(KM_TAG_CREATION_DATETIME, now_millis()));
         metadata.push(OwnedParam::u32(KM_TAG_OS_VERSION, os_version));
