@@ -31,7 +31,7 @@ done
 if [ -S "$SOCKET" ]; then
     # Let component hooks reload their services once the KanaTEE backend socket
     # is ready.
-    for HOOK in "$MODDIR"/*/*-service.sh; do
+    for HOOK in "$MODDIR"/*/service.sh; do
         [ -x "$HOOK" ] && "$HOOK" "$MODDIR"
     done
 

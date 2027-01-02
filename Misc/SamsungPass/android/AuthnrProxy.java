@@ -40,8 +40,8 @@ public class AuthnrProxy extends Binder {
             System.err.println("AuthnrProxy: SemAuthnrService unavailable");
             System.exit(1);
         }
-        addService.invoke(null, "KanaAuthnrService", new AuthnrProxy(real));
-        System.out.println("AuthnrProxy: KanaAuthnrService registered");
+        addService.invoke(null, "KanaAuthnrProxy1", new AuthnrProxy(real));
+        System.out.println("AuthnrProxy: KanaAuthnrProxy1 registered");
         System.out.flush();
         Looper.prepare();
         Looper.loop();

@@ -51,14 +51,58 @@ The module therefore ships `authnr-proxy.dex` (`AuthnrProxy.java`), a tiny
 `app_process` running as root that:
 
 - looks up the real `SemAuthnrService` binder as uid `0`
-- registers a forwarding binder named `KanaAuthnrService`
+- registers a forwarding binder named `KanaAuthnrProxy1`
 - passes the original Parcel and file descriptors straight through to the real
   service
 
-The patched `c.h.a.b.a.f` service lookup asks for `KanaAuthnrService` instead
+The patched `c.h.a.b.a.f` service lookup asks for `KanaAuthnrProxy1` instead
 of `SemAuthnrService`, and `samsungpass-service.sh` starts the proxy after boot.
 This preserves TEE TA operations (including `ParcelFileDescriptor` TA loading)
 without touching `services.jar`.
+
+### Surviving Samsung Pass / AuthFramework updates
+
+Galaxy Store updates can replace `com.samsung.android.samsungpass` (the launcher)
+and may also update `com.samsung.android.authfw` (AuthFramework). The module
+handles this as follows:
+
+- `build-authframework.sh` now asks the device for the **currently active**
+  `com.samsung.android.authfw` APK via `pm path` and patches that APK instead of
+  always pulling the old `/system/priv-app/AuthFramework/AuthFramework.apk`.
+- `patch-authframework.py` locates the stable methods and the
+  `"SemAuthnrService"` lookup dynamically across all smali files; the
+  obfuscated `l/b`/`l/c` helpers are patched only if present, so an update that
+  renames them still works.
+- The patched APK reports `versionCode 2147483647` / `versionName 99.99.99.99`
+  so Samsung Pass and Galaxy Store update checks see it as newer than any
+  available AuthFramework release and do not keep prompting for an update that
+  cannot pass the signature check. Any bundled
+  `assets/AuthFramework-release.apk` self-update payload is removed during the
+  build.
+- The generated `post-fs-data.sh` no longer skips patching when the recorded
+  version differs. When a newer AuthFramework was installed anyway (for
+  example an updated system-app APK under `/data/app`), the hook still
+  bind-mounts the patched APK over its active `base.apk` and logs the override
+  to `/data/adb/samsungpass-error.log`, so the root-detection bypass survives.
+- Updates to `com.samsung.android.samsungpass` (the launcher stub) need no
+  module changes: the module does not modify that APK, and it keeps forwarding
+  to the patched AuthFramework.
+
+If you want to incorporate a newer AuthFramework version (rather than keep the
+currently patched one), pass a stock APK directly to the build script (the
+active APK on a patched device is already overlaid, so the default pull may
+return the old patched build):
+
+```sh
+SM-J610F-Biometrics/Misc/SamsungPass/scripts/build-authframework.sh /path/to/stock/AuthFramework.apk
+SM-J610F-Biometrics/Build.sh
+```
+
+PackageManager's signature check normally prevents a Samsung-signed
+AuthFramework update from replacing the patched APK while the module is active;
+combined with the version shield, Galaxy Store should not offer one. If an
+update is installed while the module is disabled, enabling the module again
+overlays the patched APK and restores the bypass on the next boot.
 
 ### Signing / package metadata
 
@@ -85,7 +129,7 @@ The stock `AuthFramework.apk` is left untouched under `/system`; removing the mo
 
 ## Module files
 
-- `prebuilt/AuthFramework.apk` — patched and signed AuthFramework
+- `prebuilt/AuthFramework.apk` — patched and signed AuthFramework (version-shielded)
 - `prebuilt/authnr-proxy.dex` — root `SemAuthnrService` forwarding proxy
 - `android/AuthnrProxy.java` — proxy source
 - `TemplateModule/biometrics_fix_sm_j610f/SamsungPass/samsungpass-patch-packages-xml.sh` — device-side `packages.xml` signature updater
