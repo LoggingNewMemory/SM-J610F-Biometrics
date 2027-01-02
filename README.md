@@ -83,7 +83,7 @@ detected". See `Misc/TIMAPatch/README.md`.
 
 ## Known limits
 
-- KanaTEE Keymaster supports AES-256-GCM and HMAC-SHA256 only; RSA/EC,
+- KanaTEE Keymaster supports AES-GCM, AES-CBC/PKCS#7, and HMAC-SHA256; RSA/EC,
   attestation, export, and full auth-token enforcement are still incomplete.
 - Old Keystore blobs created by the stock KNOX Keymaster may still fail.
 - The Egis fingerprint sensor/TEE matcher and Samsung face camera/TEE matcher

@@ -117,6 +117,22 @@ pub trait KeymasterService: Send + Sync {
         ciphertext: &[u8],
     ) -> Result<Vec<u8>>;
 
+    /// AES-CBC with PKCS#7 padding (Keymaster CBC key path).
+    fn encrypt_cbc(
+        &self,
+        id: &KeyId,
+        iv: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// AES-CBC with PKCS#7 unpadding (Keymaster CBC key path).
+    fn decrypt_cbc(
+        &self,
+        id: &KeyId,
+        iv: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>>;
+
     /// Stores caller-provided key material (imported Keymaster keys).
     fn import_key(&self, params: &KeyParams, material: &[u8]) -> Result<KeyId>;
 
@@ -445,6 +461,30 @@ impl KeymasterService for SoftwareKeymaster {
             .aes_gcm_open(record.material.as_slice(), &nonce, aad, ciphertext)
     }
 
+    fn encrypt_cbc(&self, id: &KeyId, iv: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+        let record = self.load_allowing(id, KeyPurpose::Encrypt)?;
+        if record.params.algorithm != KeyAlgorithm::Aes256Gcm {
+            return Err(KanaError::InvalidInput("key is not an AES key"));
+        }
+        let iv: [u8; 16] = iv
+            .try_into()
+            .map_err(|_| KanaError::InvalidInput("AES-CBC IV must be 16 bytes"))?;
+        self.crypto
+            .aes_cbc_pkcs7_encrypt(record.material.as_slice(), &iv, plaintext)
+    }
+
+    fn decrypt_cbc(&self, id: &KeyId, iv: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
+        let record = self.load_allowing(id, KeyPurpose::Decrypt)?;
+        if record.params.algorithm != KeyAlgorithm::Aes256Gcm {
+            return Err(KanaError::InvalidInput("key is not an AES key"));
+        }
+        let iv: [u8; 16] = iv
+            .try_into()
+            .map_err(|_| KanaError::InvalidInput("AES-CBC IV must be 16 bytes"))?;
+        self.crypto
+            .aes_cbc_pkcs7_decrypt(record.material.as_slice(), &iv, ciphertext)
+    }
+
     fn import_key(&self, params: &KeyParams, material: &[u8]) -> Result<KeyId> {
         if params.purposes.is_empty() {
             return Err(KanaError::InvalidInput(
@@ -613,6 +653,29 @@ mod tests {
             Err(KanaError::NotFound)
         ));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aes_cbc_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("kana-tee-km-cbc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let km = keymaster(dir.clone());
+        let aes = km
+            .generate_key(&KeyParams {
+                algorithm: KeyAlgorithm::Aes256Gcm,
+                purposes: vec![KeyPurpose::Encrypt, KeyPurpose::Decrypt],
+            })
+            .unwrap();
+        let iv = [0x5au8; 16];
+        let plaintext = b"diagmon-db-password";
+        let ciphertext = km.encrypt_cbc(&aes, &iv, plaintext).unwrap();
+        assert_eq!(km.decrypt_cbc(&aes, &iv, &ciphertext).unwrap(), plaintext);
+        let mut tampered = ciphertext.clone();
+        let previous_block_last = tampered.len() - 17;
+        tampered[previous_block_last] ^= 1;
+        assert!(km.decrypt_cbc(&aes, &iv, &tampered).is_err());
+        assert!(km.decrypt_cbc(&aes, &iv, &ciphertext[..15]).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

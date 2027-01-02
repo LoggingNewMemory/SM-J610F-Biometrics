@@ -1,5 +1,7 @@
 use aes_gcm::aead::{consts::U12, Aead, KeyInit, Payload};
-use aes_gcm::aes::Aes192;
+use aes_gcm::aes::cipher::generic_array::GenericArray;
+use aes_gcm::aes::cipher::{BlockDecrypt, BlockEncrypt};
+use aes_gcm::aes::{Aes128, Aes192, Aes256};
 use aes_gcm::{Aes128Gcm, Aes256Gcm, AesGcm, Key, Nonce};
 use sha2::{Digest, Sha256};
 
@@ -127,6 +129,94 @@ impl CryptoProvider for SoftwareCrypto {
         }
         .map_err(|_| KanaError::Crypto("aes-gcm open failed".into()))
     }
+
+    fn aes_cbc_pkcs7_encrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
+        match key.len() {
+            16 => aes_cbc_pkcs7_encrypt_with::<Aes128>(key, iv, plaintext),
+            24 => aes_cbc_pkcs7_encrypt_with::<Aes192>(key, iv, plaintext),
+            32 => aes_cbc_pkcs7_encrypt_with::<Aes256>(key, iv, plaintext),
+            _ => Err(KanaError::InvalidInput("unsupported AES key length")),
+        }
+    }
+
+    fn aes_cbc_pkcs7_decrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>> {
+        match key.len() {
+            16 => aes_cbc_pkcs7_decrypt_with::<Aes128>(key, iv, ciphertext),
+            24 => aes_cbc_pkcs7_decrypt_with::<Aes192>(key, iv, ciphertext),
+            32 => aes_cbc_pkcs7_decrypt_with::<Aes256>(key, iv, ciphertext),
+            _ => Err(KanaError::InvalidInput("unsupported AES key length")),
+        }
+    }
+}
+
+fn aes_cbc_pkcs7_encrypt_with<C: BlockEncrypt + KeyInit>(
+    key: &[u8],
+    iv: &[u8; 16],
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    let cipher = C::new_from_slice(key)
+        .map_err(|_| KanaError::InvalidInput("invalid AES key"))?;
+    let pad_len = 16 - (plaintext.len() % 16);
+    let mut padded = Vec::with_capacity(plaintext.len() + pad_len);
+    padded.extend_from_slice(plaintext);
+    padded.resize(plaintext.len() + pad_len, pad_len as u8);
+
+    let mut previous = *iv;
+    let mut out = Vec::with_capacity(padded.len());
+    for chunk in padded.chunks_exact(16) {
+        let mut block = GenericArray::clone_from_slice(chunk);
+        for (byte, prev) in block.iter_mut().zip(previous.iter()) {
+            *byte ^= *prev;
+        }
+        cipher.encrypt_block(&mut block);
+        out.extend_from_slice(&block);
+        previous.copy_from_slice(&block);
+    }
+    Ok(out)
+}
+
+fn aes_cbc_pkcs7_decrypt_with<C: BlockDecrypt + KeyInit>(
+    key: &[u8],
+    iv: &[u8; 16],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>> {
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        return Err(KanaError::InvalidInput(
+            "AES-CBC ciphertext length must be a non-zero multiple of 16",
+        ));
+    }
+    let cipher = C::new_from_slice(key)
+        .map_err(|_| KanaError::InvalidInput("invalid AES key"))?;
+    let mut previous = *iv;
+    let mut out = Vec::with_capacity(ciphertext.len());
+    for chunk in ciphertext.chunks_exact(16) {
+        let mut block = GenericArray::clone_from_slice(chunk);
+        cipher.decrypt_block(&mut block);
+        for (byte, prev) in block.iter_mut().zip(previous.iter()) {
+            *byte ^= *prev;
+        }
+        out.extend_from_slice(&block);
+        previous.copy_from_slice(chunk);
+    }
+    let pad = *out.last().ok_or(KanaError::Crypto("empty CBC output".into()))? as usize;
+    if pad == 0 || pad > 16 || pad > out.len() {
+        return Err(KanaError::Crypto("invalid pkcs7 padding".into()));
+    }
+    if out[out.len() - pad..].iter().any(|&byte| byte as usize != pad) {
+        return Err(KanaError::Crypto("invalid pkcs7 padding".into()));
+    }
+    out.truncate(out.len() - pad);
+    Ok(out)
 }
 
 /// RFC 2104 HMAC-SHA256.

@@ -10,13 +10,21 @@ use crate::abi::*;
 use crate::params::*;
 
 const NONCE_LEN: usize = 12;
+const CBC_IV_LEN: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AesCipher {
+    Gcm,
+    CbcPkcs7,
+}
 
 #[derive(Clone, Debug)]
 struct Operation {
     key_id: [u8; 16],
     algorithm: u32,
     purpose: c_int,
-    nonce: Option<[u8; NONCE_LEN]>,
+    cipher: Option<AesCipher>,
+    nonce: Option<Vec<u8>>,
     aad: Vec<u8>,
     data: Vec<u8>,
 }
@@ -279,50 +287,45 @@ impl KeymasterContext {
         }
 
         let mut out = Vec::new();
-        let nonce = match algorithm {
+        let (cipher, nonce) = match algorithm {
             KM_ALGORITHM_AES => {
-                if !find_all_u32(&metadata, KM_TAG_BLOCK_MODE).contains(&KM_MODE_GCM) {
-                    return KM_ERROR_UNSUPPORTED_BLOCK_MODE;
-                }
-                if let Some(padding) = find_all_u32(&metadata, KM_TAG_PADDING)
-                    .into_iter()
-                    .find(|p| *p != KM_PAD_NONE)
-                {
-                    let _ = padding;
-                    return KM_ERROR_UNSUPPORTED_PADDING_MODE;
-                }
+                let cipher = match aes_cipher(&metadata) {
+                    Ok(cipher) => cipher,
+                    Err(err) => return err,
+                };
                 match purpose {
                     KM_PURPOSE_ENCRYPT | KM_PURPOSE_DECRYPT => {}
                     _ => return KM_ERROR_INCOMPATIBLE_PURPOSE,
                 }
-                if purpose == KM_PURPOSE_DECRYPT {
+                let iv_len = match cipher {
+                    AesCipher::Gcm => NONCE_LEN,
+                    AesCipher::CbcPkcs7 => CBC_IV_LEN,
+                };
+                let nonce = if purpose == KM_PURPOSE_DECRYPT {
                     let Some(provided) = find_blob(in_params, KM_TAG_NONCE) else {
                         return KM_ERROR_MISSING_NONCE;
                     };
-                    if provided.len() != NONCE_LEN {
+                    if provided.len() != iv_len {
                         return KM_ERROR_INVALID_NONCE;
                     }
-                    let mut nonce = [0u8; NONCE_LEN];
-                    nonce.copy_from_slice(provided);
-                    Some(nonce)
+                    Some(provided.to_vec())
                 } else if let Some(provided) = find_blob(in_params, KM_TAG_NONCE) {
                     if !find_bool(&metadata, KM_TAG_CALLER_NONCE) {
                         return KM_ERROR_CALLER_NONCE_PROHIBITED;
                     }
-                    if provided.len() != NONCE_LEN {
+                    if provided.len() != iv_len {
                         return KM_ERROR_INVALID_NONCE;
                     }
-                    let mut nonce = [0u8; NONCE_LEN];
-                    nonce.copy_from_slice(provided);
-                    Some(nonce)
+                    Some(provided.to_vec())
                 } else {
-                    let mut nonce = [0u8; NONCE_LEN];
-                    if !fill_random(&mut nonce) {
+                    let mut generated = vec![0u8; iv_len];
+                    if !fill_random(&mut generated) {
                         return KM_ERROR_UNKNOWN_ERROR;
                     }
-                    out.push(OwnedParam::blob(KM_TAG_NONCE, nonce.to_vec()));
-                    Some(nonce)
-                }
+                    out.push(OwnedParam::blob(KM_TAG_NONCE, generated.clone()));
+                    Some(generated)
+                };
+                (Some(cipher), nonce)
             }
             KM_ALGORITHM_HMAC => {
                 match purpose {
@@ -334,7 +337,7 @@ impl KeymasterContext {
                         return KM_ERROR_UNSUPPORTED_DIGEST;
                     }
                 }
-                None
+                (None, None)
             }
             _ => return KM_ERROR_UNSUPPORTED_ALGORITHM,
         };
@@ -365,6 +368,7 @@ impl KeymasterContext {
                 key_id,
                 algorithm,
                 purpose,
+                cipher,
                 nonce,
                 aad,
                 data: Vec::new(),
@@ -438,17 +442,34 @@ impl KeymasterContext {
 
         match (op.algorithm, op.purpose) {
             (KM_ALGORITHM_AES, KM_PURPOSE_ENCRYPT) => {
-                let nonce = match op.nonce {
-                    Some(nonce) => nonce,
-                    None => return KM_ERROR_INVALID_NONCE,
+                let (Some(cipher), Some(nonce)) = (op.cipher, op.nonce) else {
+                    return KM_ERROR_INVALID_NONCE;
                 };
-                let request = json!({
-                    "op": "keymaster.encrypt_raw",
-                    "key_id": hex_encode(&op.key_id),
-                    "nonce_hex": hex_encode(&nonce),
-                    "aad_hex": hex_encode(&op.aad),
-                    "plaintext_hex": hex_encode(&op.data),
-                });
+                let request = match cipher {
+                    AesCipher::Gcm => {
+                        if nonce.len() != NONCE_LEN {
+                            return KM_ERROR_INVALID_NONCE;
+                        }
+                        json!({
+                            "op": "keymaster.encrypt_raw",
+                            "key_id": hex_encode(&op.key_id),
+                            "nonce_hex": hex_encode(&nonce),
+                            "aad_hex": hex_encode(&op.aad),
+                            "plaintext_hex": hex_encode(&op.data),
+                        })
+                    }
+                    AesCipher::CbcPkcs7 => {
+                        if nonce.len() != CBC_IV_LEN {
+                            return KM_ERROR_INVALID_NONCE;
+                        }
+                        json!({
+                            "op": "keymaster.encrypt_cbc",
+                            "key_id": hex_encode(&op.key_id),
+                            "iv_hex": hex_encode(&nonce),
+                            "plaintext_hex": hex_encode(&op.data),
+                        })
+                    }
+                };
                 let response = match self.request(&request) {
                     Ok(response) => response,
                     Err(err) => return map_client_error(err, KM_ERROR_UNKNOWN_ERROR),
@@ -468,17 +489,34 @@ impl KeymasterContext {
                 KM_ERROR_OK
             }
             (KM_ALGORITHM_AES, KM_PURPOSE_DECRYPT) => {
-                let nonce = match op.nonce {
-                    Some(nonce) => nonce,
-                    None => return KM_ERROR_INVALID_NONCE,
+                let (Some(cipher), Some(nonce)) = (op.cipher, op.nonce) else {
+                    return KM_ERROR_INVALID_NONCE;
                 };
-                let request = json!({
-                    "op": "keymaster.decrypt_raw",
-                    "key_id": hex_encode(&op.key_id),
-                    "nonce_hex": hex_encode(&nonce),
-                    "aad_hex": hex_encode(&op.aad),
-                    "ciphertext_hex": hex_encode(&op.data),
-                });
+                let request = match cipher {
+                    AesCipher::Gcm => {
+                        if nonce.len() != NONCE_LEN {
+                            return KM_ERROR_INVALID_NONCE;
+                        }
+                        json!({
+                            "op": "keymaster.decrypt_raw",
+                            "key_id": hex_encode(&op.key_id),
+                            "nonce_hex": hex_encode(&nonce),
+                            "aad_hex": hex_encode(&op.aad),
+                            "ciphertext_hex": hex_encode(&op.data),
+                        })
+                    }
+                    AesCipher::CbcPkcs7 => {
+                        if nonce.len() != CBC_IV_LEN {
+                            return KM_ERROR_INVALID_NONCE;
+                        }
+                        json!({
+                            "op": "keymaster.decrypt_cbc",
+                            "key_id": hex_encode(&op.key_id),
+                            "iv_hex": hex_encode(&nonce),
+                            "ciphertext_hex": hex_encode(&op.data),
+                        })
+                    }
+                };
                 match self.request(&request) {
                     Ok(response) => {
                         let plaintext = match response
@@ -578,15 +616,7 @@ impl KeymasterContext {
             if !matches!(key_size, 128 | 192 | 256) {
                 return Err(KM_ERROR_UNSUPPORTED_KEY_SIZE);
             }
-            if !find_all_u32(params, KM_TAG_BLOCK_MODE).contains(&KM_MODE_GCM) {
-                return Err(KM_ERROR_UNSUPPORTED_BLOCK_MODE);
-            }
-            if find_all_u32(params, KM_TAG_PADDING)
-                .into_iter()
-                .any(|p| p != KM_PAD_NONE)
-            {
-                return Err(KM_ERROR_UNSUPPORTED_PADDING_MODE);
-            }
+            aes_cipher(params)?;
             if let Some(mac) = find_u32(params, KM_TAG_MIN_MAC_LENGTH) {
                 if mac != 128 && mac != 96 && mac != 64 {
                     return Err(KM_ERROR_UNSUPPORTED_MAC_LENGTH);
@@ -747,6 +777,24 @@ impl KeymasterContext {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn aes_cipher(metadata: &[OwnedParam]) -> Result<AesCipher, c_int> {
+    let modes = find_all_u32(metadata, KM_TAG_BLOCK_MODE);
+    let paddings = find_all_u32(metadata, KM_TAG_PADDING);
+    if modes.contains(&KM_MODE_GCM) {
+        if paddings.iter().any(|pad| *pad != KM_PAD_NONE) {
+            return Err(KM_ERROR_UNSUPPORTED_PADDING_MODE);
+        }
+        Ok(AesCipher::Gcm)
+    } else if modes.contains(&KM_MODE_CBC) {
+        if paddings.iter().any(|pad| *pad != KM_PAD_PKCS7) {
+            return Err(KM_ERROR_UNSUPPORTED_PADDING_MODE);
+        }
+        Ok(AesCipher::CbcPkcs7)
+    } else {
+        Err(KM_ERROR_UNSUPPORTED_BLOCK_MODE)
     }
 }
 

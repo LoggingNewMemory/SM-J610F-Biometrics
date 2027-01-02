@@ -59,6 +59,22 @@ pub trait CryptoProvider: Send + Sync {
         ciphertext: &[u8],
     ) -> Result<Vec<u8>>;
 
+    /// AES-CBC with PKCS#7 padding (Keymaster CBC keys).
+    fn aes_cbc_pkcs7_encrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>>;
+
+    /// AES-CBC with PKCS#7 padding removal (Keymaster CBC keys).
+    fn aes_cbc_pkcs7_decrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>>;
+
     /// RFC 5869 HKDF-SHA256 (extract + expand).
     fn hkdf_sha256(
         &self,
@@ -179,6 +195,29 @@ mod tests {
                 crate::hex::encode(&out),
                 "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
             );
+        }
+    }
+
+    #[test]
+    fn aes_cbc_pkcs7_roundtrip_and_padding_validation() {
+        for provider in providers() {
+            for key in [&[1u8; 16][..], &[2u8; 24][..], &[3u8; 32][..]] {
+                let iv = [4u8; 16];
+                for plaintext in [&b""[..], &b"hello"[..], &[9u8; 16][..], &[8u8; 31][..]] {
+                    let ciphertext = provider
+                        .aes_cbc_pkcs7_encrypt(key, &iv, plaintext)
+                        .unwrap();
+                    assert_eq!(ciphertext.len() % 16, 0);
+                    assert!(ciphertext.len() > plaintext.len());
+                    let recovered = provider
+                        .aes_cbc_pkcs7_decrypt(key, &iv, &ciphertext)
+                        .unwrap();
+                    assert_eq!(recovered, plaintext);
+                }
+            }
+            assert!(provider
+                .aes_cbc_pkcs7_decrypt(&[3u8; 32], &[4u8; 16], &[0u8; 16],)
+                .is_err());
         }
     }
 

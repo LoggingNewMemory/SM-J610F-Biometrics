@@ -79,7 +79,7 @@ vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so
 
 ## Current capabilities
 
-- **Crypto**: SHA-256, HMAC-SHA256, HKDF-SHA256, PBKDF2-HMAC-SHA256, AES-256-GCM.
+- **Crypto**: SHA-256, HMAC-SHA256, HKDF-SHA256, PBKDF2-HMAC-SHA256, AES-256-GCM, AES-CBC/PKCS#7.
   `KernelCrypto` uses AF_ALG sockets when available and falls back silently to
   `SoftwareCrypto` (rustcrypto) otherwise. Kernel `random` via `getrandom(2)`.
 - **Gatekeeper**: AOSP-compatible `password_handle_t` v2 (58 bytes) and
@@ -88,7 +88,7 @@ vendor.kanatee.hardware.keymaster@3.0-service ── dlopen libkeymaster_kana.so
 - **HAT**: shared `hw_auth_token_t` issue/verify/resign authority over the JSON
   API (`hat.issue`, `hat.verify`, `hat.resign`); used by Gatekeeper and
   biometric HALs.
-- **Keymaster**: AES-256-GCM and HMAC-SHA256 keys with purpose checks,
+- **Keymaster**: AES-256-GCM, AES-CBC/PKCS#7, and HMAC-SHA256 keys with purpose checks,
   individual files sealed under an HKDF-derived key, atomic writes (0600).
   JSON ops cover random-nonce encrypt/decrypt, raw GCM encrypt/decrypt with a
   caller nonce, HMAC sign/verify, import, delete and delete-all, plus Samsung
@@ -212,7 +212,7 @@ active:
   under KernelSU/Magisk and the resulting socket label must be checked on device.
 - The Gatekeeper HAL currently connects per call and has no persistent failure
   counter across daemon restarts (in-memory throttle resets with the process).
-- The Keymaster HAL currently supports AES-256-GCM and HMAC-SHA256; RSA/EC,
+- The Keymaster HAL currently supports AES-256-GCM, AES-CBC/PKCS#7, and HMAC-SHA256; RSA/EC,
   attestation and symmetric export return unsupported errors. Old app Keystore
   blobs created by stock KNOX/Keymaster may still fail; new credential and
   Keystore master-key flows work with KanaTEE.

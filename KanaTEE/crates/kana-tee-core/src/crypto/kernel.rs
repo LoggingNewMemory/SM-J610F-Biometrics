@@ -94,6 +94,24 @@ impl CryptoProvider for KernelCrypto {
     ) -> Result<Vec<u8>> {
         self.fallback.aes_gcm_open(key, nonce, aad, ciphertext)
     }
+
+    fn aes_cbc_pkcs7_encrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.fallback.aes_cbc_pkcs7_encrypt(key, iv, plaintext)
+    }
+
+    fn aes_cbc_pkcs7_decrypt(
+        &self,
+        key: &[u8],
+        iv: &[u8; 16],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>> {
+        self.fallback.aes_cbc_pkcs7_decrypt(key, iv, ciphertext)
+    }
 }
 
 struct Fd(libc::c_int);

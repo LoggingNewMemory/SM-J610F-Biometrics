@@ -65,6 +65,8 @@ impl KanaTeeApi {
             "keymaster.verify" => self.keymaster_verify(request),
             "keymaster.encrypt_raw" => self.keymaster_encrypt_raw(request),
             "keymaster.decrypt_raw" => self.keymaster_decrypt_raw(request),
+            "keymaster.encrypt_cbc" => self.keymaster_encrypt_cbc(request),
+            "keymaster.decrypt_cbc" => self.keymaster_decrypt_cbc(request),
             "keymaster.import" => self.keymaster_import(request),
             "keymaster.delete_all" => self.keymaster_delete_all(request),
             "keymaster.password_hwkey_encrypt" => self.keymaster_password_hwkey_encrypt(request),
@@ -186,6 +188,22 @@ impl KanaTeeApi {
         let plaintext = self
             .keymaster
             .decrypt_with_nonce(&id, &nonce, &aad, &ciphertext)?;
+        Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
+    }
+
+    fn keymaster_encrypt_cbc(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let iv = hex::decode(required_str(request, "iv_hex")?)?;
+        let plaintext = hex::decode(required_str(request, "plaintext_hex")?)?;
+        let ciphertext = self.keymaster.encrypt_cbc(&id, &iv, &plaintext)?;
+        Ok(json!({ "ciphertext_hex": hex::encode(&ciphertext) }))
+    }
+
+    fn keymaster_decrypt_cbc(&self, request: &Value) -> Result<Value, KanaError> {
+        let id = parse_key_id(request)?;
+        let iv = hex::decode(required_str(request, "iv_hex")?)?;
+        let ciphertext = hex::decode(required_str(request, "ciphertext_hex")?)?;
+        let plaintext = self.keymaster.decrypt_cbc(&id, &iv, &ciphertext)?;
         Ok(json!({ "plaintext_hex": hex::encode(&plaintext) }))
     }
 
