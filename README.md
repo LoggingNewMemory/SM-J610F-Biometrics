@@ -13,7 +13,7 @@ Author: **Kana Wesley Yamada**
 | `KanaTEE/` | Software TEE backend: `kanateed`, crypto/sealing/HAT, Gatekeeper backend, Keymaster HAL + HIDL 3.0 service, JSON API |
 | `PIN/` | Android-facing PIN/Pattern/Password Gatekeeper HAL (`libgatekeeper_kana.so`) and Android hooks/SELinux rules |
 | `FingerprintHAL/` | Legacy fingerprint HAL in Rust (vendor `libbauthserver.so` sensor/TEE backend + KanaTEE HAT verification/re-signing) and Android integration |
-| `FaceHAL/` | Legacy face HAL workspace (mock/vendor skeleton) |
+| `FaceHAL/` | Legacy face HAL in Rust (vendor `libFaceService.so`/patched `libsecfr_engine.so` backend + KanaTEE HAT verification/re-signing) and Android integration |
 | `TemplateModule/` | Optional future module templates (currently empty) |
 | `patches/` | Historical legacy patch scripts not used by the current module build |
 
@@ -49,7 +49,14 @@ Workspace tests:
   `libbauthtzcommon.so` for the Egis ET523 sensor/TEE backend, verifies
   enrollment HAT tokens with KanaTEE `hat.verify`, and re-signs authentication
   tokens with `hat.resign`. The fingerprint HIDL service reports zero HAL deaths
-  and detects the ET523 sensor.
+  and detects the ET523 sensor. Fingerprint enrollment succeeded on device
+  (`count=1`, HAL deaths `0`).
+- **Face HAL**: Rust `face.default.so` + patched `libsecfr_engine.so` and
+  `libFaceService.so` are bind-mounted over the stock system face HAL/engine.
+  The Rust HAL verifies enrollment HAT tokens via KanaTEE `hat.verify` and
+  re-signs auth tokens via `hat.resign`; the patched engine routes enrollment
+  and authentication through the vendor interim-enroll path (no dead TEE HAT
+  dependency), so FaceService stores and loads an interim template.
 - The legacy `biometrics_fix_sm_j610f` module and obsolete AOSP software
   Keymaster bind-mount are retired; the old module was removed from the device.
 
@@ -58,10 +65,10 @@ Workspace tests:
 - KanaTEE Keymaster supports AES-256-GCM and HMAC-SHA256 only; RSA/EC,
   attestation, export, and full auth-token enforcement are still incomplete.
 - Old Keystore blobs created by the stock KNOX Keymaster may still fail.
-- A physical-finger enrollment/authentication pass after the Rust HAL deployment
-  still needs manual testing on the sensor; the Egis sensor/TEE matcher remains
-  the vendor stack.
-- FaceHAL is not yet connected to KanaTEE HAT or deployed.
+- The Egis fingerprint sensor/TEE matcher and Samsung face camera/TEE matcher
+  remain vendor stacks; KanaTEE owns the normal-world HAT verify/re-sign path.
+- A physical-face enrollment/authentication pass after the FaceHAL deployment
+  still needs manual testing in front of the camera.
 
 ## License
 

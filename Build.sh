@@ -18,6 +18,7 @@ KANA_MODULE_SRC="$ROOT/KanaTEE/dist/kanatee-module"
 KANA_MODULE_DST="$MODULES_DIR/kanatee"
 PIN_DIR="$ROOT/PIN"
 FINGERPRINT_DIR="$ROOT/FingerprintHAL"
+FACE_DIR="$ROOT/FaceHAL"
 
 echo "=== Building KanaTEE module ==="
 "$ROOT/KanaTEE/scripts/package-module.sh"
@@ -27,6 +28,9 @@ echo "=== Building PIN implementation ==="
 
 echo "=== Building FingerprintHAL ==="
 "$FINGERPRINT_DIR/scripts/build-android.sh"
+
+echo "=== Building FaceHAL ==="
+"$FACE_DIR/scripts/build-android.sh"
 
 echo "=== Assembling $MODULES_DIR ==="
 rm -rf "$MODULES_DIR"
@@ -51,11 +55,19 @@ cp "$FINGERPRINT_DIR/android/prebuilt/libbauthtzcommon.so" "$KANA_MODULE_DST/lib
 cp "$FINGERPRINT_DIR/android/fingerprint-post-fs-data.sh" "$KANA_MODULE_DST/fingerprint-post-fs-data.sh"
 cp "$FINGERPRINT_DIR/android/fingerprint-service.sh" "$KANA_MODULE_DST/fingerprint-service.sh"
 
+cp "$FACE_DIR/dist/face.default.so" "$KANA_MODULE_DST/face.default.so"
+cp "$FACE_DIR/android/prebuilt/libsecfr_engine.so" "$KANA_MODULE_DST/libsecfr_engine.so"
+cp "$FACE_DIR/android/prebuilt/libFaceService.so" "$KANA_MODULE_DST/libFaceService.so"
+cp "$FACE_DIR/android/face-post-fs-data.sh" "$KANA_MODULE_DST/face-post-fs-data.sh"
+cp "$FACE_DIR/android/face-service.sh" "$KANA_MODULE_DST/face-service.sh"
+
 {
     printf '\n'
     cat "$PIN_DIR/android/sepolicy.rule"
     printf '\n'
     cat "$FINGERPRINT_DIR/android/sepolicy.rule"
+    printf '\n'
+    cat "$FACE_DIR/android/sepolicy.rule"
 } >> "$KANA_MODULE_DST/sepolicy.rule"
 
 # Normalize permissions for every assembled module.

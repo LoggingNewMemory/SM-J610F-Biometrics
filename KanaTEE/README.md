@@ -201,8 +201,8 @@ active:
    formats, persistent operation/access-control policy, and HAT auth-token
    enforcement (currently auth-token tags are recorded but not enforced).
 2. **Biometric HAT integration**: `hat.issue` / `hat.verify` / `hat.resign`
-   are available; FingerprintHAL verifies enrollment tokens and re-signs
-   authentication tokens through KanaTEE. FaceHAL integration remains.
+   are available; FingerprintHAL and FaceHAL verify enrollment tokens and
+   re-sign authentication tokens through KanaTEE.
 3. **Kernel AF_ALG**: `scripts/enable-kernel-afalg.sh` + rebuild VaniCho boot
    image so hashing/HMAC run in-kernel (AES-GCM still needs `algif_aead`).
 

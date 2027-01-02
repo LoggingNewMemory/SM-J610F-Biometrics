@@ -15,3 +15,4 @@ mock-backend = []
 [dependencies]
 face-hal-core = { path = "../face-hal-core" }
 face-hal-vendor = { path = "../face-hal-vendor" }
+face-hal-kana = { path = "../face-hal-kana" }

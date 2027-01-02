@@ -15,7 +15,8 @@ on the device.
 | --- | --- |
 | `crates/face-hal-core` | Platform-free contracts, state machine, mock backend, HAT token type, and the C-layout notification message. |
 | `crates/face-hal-vendor` | `FaceBackend` adapter that resolves and calls `libFaceService.so` (`ss_face_*`) at runtime. |
-| `crates/face-hal-abi` | `cdylib` exporting `HMI` (`hw_module_t`) and the Samsung `face_device_t` callback table. |
+| `crates/face-hal-kana` | `HatAuthority` adapter over KanaTEE's JSON socket (`hat.verify`, `hat.resign`). |
+| `crates/face-hal-abi` | `cdylib` exporting `HMI` (`hw_module_t`) and the Samsung `face_device_t` callback table; composes vendor backend with `HatProtectedBackend`. |
 
 ### Design
 
@@ -247,21 +248,48 @@ notify type=7
 FACE HAL probe OK (events=4)
 ```
 
-The vendor build is intentionally not yet bind-mounted over
-`/system/lib/hw/face.default.so`, and `ss_face_open` through the live vendor
-stack has not been exercised while `faced` owns the camera/TEE session. To
-test the drop-in later: bind-mount `dist/face.default.so` over
-`/system/lib/hw/face.default.so`, restart `faced`, and check `logcat -s faced
-faced_Proxy NativeFaceService FaceServiceWrapper` plus `dmesg | grep avc`.
+## Android integration and KanaTEE HAT
+
+`android/` owns the Android-facing integration for the `kanatee` module:
+
+- `android/face-post-fs-data.sh` bind-mounts the Rust `face.default.so` over
+  `/system/lib/hw/face.default.so`, the patched
+  `android/prebuilt/libsecfr_engine.so` over `/system/lib/libsecfr_engine.so`,
+  and the patched `android/prebuilt/libFaceService.so` over
+  `/system/lib/libFaceService.so`.
+- `android/face-service.sh` restarts `faced` after KanaTEE is ready.
+- `android/sepolicy.rule` grants `faced` access to KanaTEE's control socket.
+- `patches/patch_libsecfr_engine.py` regenerates the patched
+  `libsecfr_engine.so` from the matching stock firmware binary.
+- `patches/patch_libFaceService.py` regenerates the patched
+  `libFaceService.so`; it redirects authentication initialization to the
+  interim-enroll command so the TA's expected user id matches the interim
+  template.
+
+The Rust HAL composes `VendorBackend` with `HatProtectedBackend` and
+`face-hal-kana::KanaTeeHat` on Android:
+
+- `enroll()` verifies the framework-issued `hw_auth_token_t` through KanaTEE's
+  `hat.verify` API.
+- `Authenticated` notify events are re-signed through KanaTEE's `hat.resign`
+  API so `faced` receives a token signed by the shared KanaTEE HAT key.
+- The vendor `libFaceService.so` / `libsecfr_engine.so` stack remains the
+  camera and TEE face-matcher backend. The patched `libsecfr_engine.so`
+  redirects normal `sec_fr_engine_init_enroll()` to the vendor's interim-enroll
+  command, which does not require the dead Knox TEE HAT token. The patched
+  `libFaceService.so` initializes authentication through the same interim path
+  so the TA's expected user id matches the interim template. KanaTEE remains
+  the normal-world HAT authority for framework tokens and authentication
+  tokens.
+
+The root `Build.sh` builds this workspace and overlays `face.default.so`,
+`libsecfr_engine.so`, `libFaceService.so`, hooks, and SELinux rules into the
+single `kanatee` module.
 
 ## Next steps
 
-1. Exercise the vendor-backed HAL in a controlled `faced` restart window and
-   verify frame delivery and event forwarding through the real
-   `libFaceService.so` stack.
-2. Connect authentication/enrollment HAT handling to KanaTEE (`hat.issue` /
-   `hat.verify` API and `KanaTeeHatAuthority`), replacing the dead TEE HAT path
-   once the API exists on both sides.
-3. If full TEE replacement is desired later, add an Egis/camera frame and
+1. Complete an on-device physical-face enrollment/authentication pass and
+   verify the re-signed face token in Keymaster/auth flows.
+2. If full TEE replacement is desired later, add an Egis/camera frame and
    matcher backend behind `FaceBackend` instead of delegating to
    `libFaceService.so`.

@@ -13,6 +13,7 @@
 //!   `set_active_group` (+0x68), `authenticate` (+0x6c), `request` (+0x70),
 //!   `processFrontImage` (+0x74), then four reserved words to `0x88`.
 
+use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr;
 use std::sync::Mutex;
@@ -22,7 +23,13 @@ use face_hal_core::wire::{encode_event, FaceMsg, TOKEN_SIZE};
 use face_hal_core::MockBackend;
 use face_hal_core::{FaceBackend, FaceEvent, FaceService, HalError, HwAuthToken, Notifier};
 #[cfg(all(not(feature = "mock-backend"), target_os = "android"))]
+use face_hal_core::HatProtectedBackend;
+#[cfg(all(not(feature = "mock-backend"), target_os = "android"))]
+use face_hal_kana::KanaTeeHat;
+#[cfg(all(not(feature = "mock-backend"), target_os = "android"))]
 use face_hal_vendor::VendorBackend;
+#[cfg(all(not(feature = "mock-backend"), target_os = "android"))]
+use std::sync::Arc;
 
 pub const HARDWARE_MODULE_TAG: u32 = 0x4857_4d54;
 pub const FACE_DEVICE_TAG: u32 = 0x4857_4454;
@@ -63,8 +70,22 @@ static HMI_METHODS: HwModuleMethods = HwModuleMethods {
     open: Some(hal_open),
 };
 
+/// `libhardware` writes into `hw_module_t::dso` when loading a module, so the
+/// exported HMI must live in writable storage (stock modules keep it in
+/// `.data`). The transparent wrapper keeps the symbol address identical to the
+/// start of `HwModule`.
+#[repr(transparent)]
+pub struct SyncHwModule(UnsafeCell<HwModule>);
+unsafe impl Sync for SyncHwModule {}
+
+impl SyncHwModule {
+    pub fn get(&self) -> *mut HwModule {
+        self.0.get()
+    }
+}
+
 #[no_mangle]
-pub static HMI: HwModule = HwModule {
+pub static HMI: SyncHwModule = SyncHwModule(UnsafeCell::new(HwModule {
     tag: HARDWARE_MODULE_TAG,
     module_api_version: FACE_MODULE_API_VERSION,
     hal_api_version: HARDWARE_HAL_API_VERSION,
@@ -74,7 +95,7 @@ pub static HMI: HwModule = HwModule {
     methods: &HMI_METHODS as *const HwModuleMethods,
     dso: ptr::null_mut(),
     reserved: [0; 25],
-};
+}));
 
 #[repr(C)]
 pub struct HwDevice {
@@ -181,7 +202,11 @@ fn create_backend() -> Result<Box<dyn FaceBackend>, HalError> {
     }
     #[cfg(all(not(feature = "mock-backend"), target_os = "android"))]
     {
-        Ok(Box::new(VendorBackend::load()?))
+        let vendor = VendorBackend::load()?;
+        Ok(Box::new(HatProtectedBackend::new(
+            vendor,
+            Arc::new(KanaTeeHat::from_env()),
+        )))
     }
     #[cfg(all(not(feature = "mock-backend"), not(target_os = "android")))]
     {
@@ -225,7 +250,7 @@ unsafe extern "C" fn hal_open(
     }
 
     let module = if module.is_null() {
-        &HMI as *const HwModule
+        HMI.get() as *const HwModule
     } else {
         module
     };
@@ -477,10 +502,11 @@ mod tests {
         assert_eq!(offset_of!(HwModule, tag), 0x00);
         assert_eq!(offset_of!(HwModule, module_api_version), 0x04);
         assert_eq!(offset_of!(HwModule, hal_api_version), 0x06);
-        assert_eq!(HMI.tag, HARDWARE_MODULE_TAG);
-        assert_eq!(HMI.module_api_version, FACE_MODULE_API_VERSION);
-        assert_eq!(HMI.hal_api_version, HARDWARE_HAL_API_VERSION);
-        let id = unsafe { CStr::from_ptr(HMI.id) };
+        let hmi = unsafe { &*HMI.get() };
+        assert_eq!(hmi.tag, HARDWARE_MODULE_TAG);
+        assert_eq!(hmi.module_api_version, FACE_MODULE_API_VERSION);
+        assert_eq!(hmi.hal_api_version, HARDWARE_HAL_API_VERSION);
+        let id = unsafe { CStr::from_ptr(hmi.id) };
         assert_eq!(id.to_bytes(), b"face");
 
         #[cfg(target_pointer_width = "32")]
@@ -513,7 +539,7 @@ mod tests {
     fn open_notify_session_and_close() {
         TEST_EVENTS.lock().unwrap().clear();
         let mut dev: *mut HwDevice = ptr::null_mut();
-        let rc = unsafe { hal_open(&HMI, ptr::null(), &mut dev) };
+        let rc = unsafe { hal_open(HMI.get(), ptr::null(), &mut dev) };
         assert_eq!(rc, 0);
         assert!(!dev.is_null());
 
@@ -521,7 +547,7 @@ mod tests {
         unsafe {
             assert_eq!((*face).common.tag, FACE_DEVICE_TAG);
             assert_eq!((*face).common.version, FACE_DEVICE_VERSION);
-            assert_eq!((*face).common.module, &HMI as *const HwModule);
+            assert_eq!((*face).common.module, HMI.get() as *const HwModule);
 
             let set_notify = (*face).set_notify.unwrap();
             assert_eq!(set_notify(face, Some(test_notify)), 0);

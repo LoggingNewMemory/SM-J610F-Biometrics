@@ -3,6 +3,7 @@ members = [
     "crates/face-hal-core",
     "crates/face-hal-abi",
     "crates/face-hal-vendor",
+    "crates/face-hal-kana",
 ]
 resolver = "2"
 
