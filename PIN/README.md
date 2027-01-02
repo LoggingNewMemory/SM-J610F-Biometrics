@@ -15,8 +15,8 @@ PIN/
 ├── crates/gatekeeper-hal/   legacy Android Gatekeeper HAL
 │   └── src/lib.rs           HMI + gatekeeper_device_t -> kanateed JSON API
 ├── android/
-│   ├── pin-post-fs-data.sh  bind-mounts libgatekeeper_kana.so over MDFPP
-│   ├── pin-service.sh       restarts Gatekeeper HIDL + gatekeeperd
+│   ├── TemplateModule/biometrics_fix_sm_j610f/PIN/post-fs-data.sh  bind-mounts libgatekeeper_kana.so over MDFPP
+│   ├── TemplateModule/biometrics_fix_sm_j610f/PIN/service.sh       restarts Gatekeeper HIDL + gatekeeperd
 │   └── sepolicy.rule        Gatekeeper -> kanateed socket rules
 ├── scripts/build-android.sh # builds dist/libgatekeeper_kana.so
 └── Cargo.toml               workspace
@@ -34,8 +34,8 @@ android.hardware.gatekeeper@1.0-service
 
 The Android module still packages Gatekeeper and Keymaster together as the
 single `kanatee` module. The repository root `Build.sh` builds KanaTEE and
-PIN separately, then overlays `libgatekeeper_kana.so`, `pin-post-fs-data.sh`,
-`pin-service.sh`, and the PIN SELinux rules into the assembled `kanatee`
+PIN separately, then overlays `libgatekeeper_kana.so`, `TemplateModule/biometrics_fix_sm_j610f/PIN/post-fs-data.sh`,
+`TemplateModule/biometrics_fix_sm_j610f/PIN/service.sh`, and the PIN SELinux rules into the assembled `kanatee`
 module.
 
 ## Build & test

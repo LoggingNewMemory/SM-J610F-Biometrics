@@ -88,9 +88,7 @@ The stock `AuthFramework.apk` is left untouched under `/system`; removing the mo
 - `prebuilt/AuthFramework.apk` — patched and signed AuthFramework
 - `prebuilt/authnr-proxy.dex` — root `SemAuthnrService` forwarding proxy
 - `android/AuthnrProxy.java` — proxy source
-- `android/samsungpass-post-fs-data.sh` — module `post-fs-data` hook (MAC map, APK bind mount, packages.xml patch)
-- `android/samsungpass-service.sh` — starts the root SemAuthnrService proxy after boot
-- `scripts/patch-packages-xml.sh` — device-side `packages.xml` signature updater
+- `TemplateModule/biometrics_fix_sm_j610f/SamsungPass/samsungpass-patch-packages-xml.sh` — device-side `packages.xml` signature updater
 - `scripts/patch-authframework.py` — smali/manifest patcher
 - `scripts/build-authframework.sh` — rebuilds the patched APK from the stock APK and refreshes the embedded certificate hex/signature hash
 - `scripts/build-authnr-proxy.sh` — builds the root proxy dex

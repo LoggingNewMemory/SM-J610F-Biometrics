@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Start the root SemAuthnrService proxy used by patched AuthFramework.
-MODDIR=${0%/*}
+MODDIR="${1:-$(cd "${0%/*}/.." && pwd)}"
 LOG=/data/local/tmp/authnr-proxy.log
 PIDFILE=/data/adb/authnr-proxy.pid
 
@@ -10,8 +10,8 @@ if [ -f "$PIDFILE" ]; then
     rm -f "$PIDFILE"
 fi
 
-if [ -f "$MODDIR/authnr-proxy.dex" ]; then
-    nohup app_process -Djava.class.path="$MODDIR/authnr-proxy.dex" /system/bin AuthnrProxy \
+if [ -f "$MODDIR/SamsungPass/authnr-proxy.dex" ]; then
+    nohup app_process -Djava.class.path="$MODDIR/SamsungPass/authnr-proxy.dex" /system/bin AuthnrProxy \
         >>"$LOG" 2>&1 &
     echo $! > "$PIDFILE"
 fi

@@ -168,10 +168,10 @@ open and cleared on close. The callback decodes `fingerprint_msg_t` through
 `android/` now owns the Android-facing integration that used to live in the
 legacy `biometrics_fix_sm_j610f` template:
 
-- `android/fingerprint-post-fs-data.sh` bind-mounts the Rust
+- `TemplateModule/biometrics_fix_sm_j610f/FingerprintHAL/post-fs-data.sh` bind-mounts the Rust
   `fingerprint.default.so` over the stock HAL shim and the patched vendor
   libraries (`libbauthserver.so`, `libbauthtzcommon.so`) over `/vendor/lib/`.
-- `android/fingerprint-service.sh` restarts `vendor.fps_hal` after KanaTEE is
+- `TemplateModule/biometrics_fix_sm_j610f/FingerprintHAL/service.sh` restarts `vendor.fps_hal` after KanaTEE is
   ready.
 - `android/sepolicy.rule` grants `hal_fingerprint_default` access to the
   KanaTEE control socket.

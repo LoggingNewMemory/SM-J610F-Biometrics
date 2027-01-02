@@ -252,12 +252,12 @@ FACE HAL probe OK (events=4)
 
 `android/` owns the Android-facing integration for the `kanatee` module:
 
-- `android/face-post-fs-data.sh` bind-mounts the Rust `face.default.so` over
+- `TemplateModule/biometrics_fix_sm_j610f/FaceHAL/post-fs-data.sh` bind-mounts the Rust `face.default.so` over
   `/system/lib/hw/face.default.so`, the patched
   `android/prebuilt/libsecfr_engine.so` over `/system/lib/libsecfr_engine.so`,
   and the patched `android/prebuilt/libFaceService.so` over
   `/system/lib/libFaceService.so`.
-- `android/face-service.sh` restarts `faced` after KanaTEE is ready.
+- `TemplateModule/biometrics_fix_sm_j610f/FaceHAL/service.sh` restarts `faced` after KanaTEE is ready.
 - `android/sepolicy.rule` grants `faced` access to KanaTEE's control socket.
 - `patches/patch_libsecfr_engine.py` regenerates the patched
   `libsecfr_engine.so` from the matching stock firmware binary.

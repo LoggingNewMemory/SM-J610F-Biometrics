@@ -1,4 +1,0 @@
-# Fingerprint HIDL service connects to kanateed's control socket for KanaTEE HAT.
-allow hal_fingerprint_default vendor_data_file dir { search open read getattr }
-allow hal_fingerprint_default vendor_data_file sock_file { getattr open read write ioctl }
-allow hal_fingerprint_default vendor_data_file unix_stream_socket connectto

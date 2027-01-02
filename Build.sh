@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Build the SM-J610F-Biometrics modules and optionally install them to the device.
 #
-# Module templates live in TemplateModule/; compiled flashable modules are
-# assembled into modules/ (gitignored).
+# Static module files (module.prop, install hooks, sepolicy rules) live in
+# TemplateModule/. Compiled artifacts are added to modules/<module-id>/ under
+# component directories, with all shared libraries grouped in libs/.
 #
 # FLASH_TO_DEVICE=1 installs every compiled module under modules/ into
 # /data/adb/modules and reboots the device.
-# FLASH_TO_DEVICE=0 only builds the modules.
+# FLASH_TO_DEVICE=0 only builds the modules (also usable via BUILD_ONLY=1).
 FLASH_TO_DEVICE=1
+if [ "${BUILD_ONLY:-0}" = "1" ]; then
+    FLASH_TO_DEVICE=0
+fi
 
 set -euo pipefail
 
@@ -38,67 +42,63 @@ echo "=== Assembling $MODULES_DIR ==="
 rm -rf "$MODULES_DIR"
 mkdir -p "$MODULES_DIR"
 
+# Start from the static template (module.prop, root hooks, component hooks,
+# sepolicy.rule).
 for template_dir in "$TEMPLATE_DIR"/*; do
     [ -d "$template_dir" ] || continue
     [ -f "$template_dir/module.prop" ] || continue
     cp -a "$template_dir" "$MODULES_DIR/$(basename "$template_dir")"
 done
 
-# Copy KanaTEE core files into the template module, keeping the template's
-# module.prop as the final module identity.
-for item in "$KANA_MODULE_SRC"/*; do
-    [ "$(basename "$item")" = "module.prop" ] && continue
-    cp -a "$item" "$KANA_MODULE_DST/"
-done
+mkdir -p \
+    "$KANA_MODULE_DST/KanaTEE" \
+    "$KANA_MODULE_DST/libs" \
+    "$KANA_MODULE_DST/SamsungPass"
 
-# Overlay component-owned artifacts and Android hooks into the single module.
-cp "$PIN_DIR/dist/libgatekeeper_kana.so" "$KANA_MODULE_DST/libgatekeeper_kana.so"
-cp "$PIN_DIR/android/pin-post-fs-data.sh" "$KANA_MODULE_DST/pin-post-fs-data.sh"
-cp "$PIN_DIR/android/pin-service.sh" "$KANA_MODULE_DST/pin-service.sh"
+# KanaTEE executables and service files.
+cp "$KANA_MODULE_SRC/kanateed" "$KANA_MODULE_DST/KanaTEE/kanateed"
+cp "$KANA_MODULE_SRC/vendor.kanatee.hardware.keymaster@3.0-service" \
+   "$KANA_MODULE_DST/KanaTEE/vendor.kanatee.hardware.keymaster@3.0-service"
+cp "$KANA_MODULE_SRC/libkeymaster_kana.so" "$KANA_MODULE_DST/libs/libkeymaster_kana.so"
 
-cp "$FINGERPRINT_DIR/dist/fingerprint.default.so" "$KANA_MODULE_DST/fingerprint.default.so"
-cp "$FINGERPRINT_DIR/android/prebuilt/libbauthserver.so" "$KANA_MODULE_DST/libbauthserver.so"
-cp "$FINGERPRINT_DIR/android/prebuilt/libbauthtzcommon.so" "$KANA_MODULE_DST/libbauthtzcommon.so"
-cp "$FINGERPRINT_DIR/android/fingerprint-post-fs-data.sh" "$KANA_MODULE_DST/fingerprint-post-fs-data.sh"
-cp "$FINGERPRINT_DIR/android/fingerprint-service.sh" "$KANA_MODULE_DST/fingerprint-service.sh"
+# Component libraries (all .so files grouped under libs/).
+cp "$PIN_DIR/dist/libgatekeeper_kana.so" "$KANA_MODULE_DST/libs/libgatekeeper_kana.so"
 
-cp "$FACE_DIR/dist/face.default.so" "$KANA_MODULE_DST/face.default.so"
-cp "$FACE_DIR/android/prebuilt/libsecfr_engine.so" "$KANA_MODULE_DST/libsecfr_engine.so"
-cp "$FACE_DIR/android/prebuilt/libFaceService.so" "$KANA_MODULE_DST/libFaceService.so"
-cp "$FACE_DIR/android/face-post-fs-data.sh" "$KANA_MODULE_DST/face-post-fs-data.sh"
-cp "$FACE_DIR/android/face-service.sh" "$KANA_MODULE_DST/face-service.sh"
+cp "$FINGERPRINT_DIR/dist/fingerprint.default.so" \
+   "$KANA_MODULE_DST/libs/fingerprint.default.so"
+cp "$FINGERPRINT_DIR/android/prebuilt/libbauthserver.so" \
+   "$KANA_MODULE_DST/libs/libbauthserver.so"
+cp "$FINGERPRINT_DIR/android/prebuilt/libbauthtzcommon.so" \
+   "$KANA_MODULE_DST/libs/libbauthtzcommon.so"
 
-cp "$SAMSUNG_PASS_DIR/prebuilt/AuthFramework.apk" "$KANA_MODULE_DST/AuthFramework.apk"
-cp "$SAMSUNG_PASS_DIR/prebuilt/authnr-proxy.dex" "$KANA_MODULE_DST/authnr-proxy.dex"
-cp "$SAMSUNG_PASS_DIR/android/samsungpass-post-fs-data.sh" "$KANA_MODULE_DST/samsungpass-post-fs-data.sh"
-cp "$SAMSUNG_PASS_DIR/android/samsungpass-service.sh" "$KANA_MODULE_DST/samsungpass-service.sh"
-cp "$SAMSUNG_PASS_DIR/scripts/patch-packages-xml.sh" "$KANA_MODULE_DST/samsungpass-patch-packages-xml.sh"
+cp "$FACE_DIR/dist/face.default.so" "$KANA_MODULE_DST/libs/face.default.so"
+cp "$FACE_DIR/android/prebuilt/libsecfr_engine.so" \
+   "$KANA_MODULE_DST/libs/libsecfr_engine.so"
+cp "$FACE_DIR/android/prebuilt/libFaceService.so" \
+   "$KANA_MODULE_DST/libs/libFaceService.so"
 
-{
-    printf '\n'
-    cat "$PIN_DIR/android/sepolicy.rule"
-    printf '\n'
-    cat "$FINGERPRINT_DIR/android/sepolicy.rule"
-    printf '\n'
-    cat "$FACE_DIR/android/sepolicy.rule"
-} >> "$KANA_MODULE_DST/sepolicy.rule"
+# Samsung Pass payload.
+cp "$SAMSUNG_PASS_DIR/prebuilt/AuthFramework.apk" \
+   "$KANA_MODULE_DST/SamsungPass/AuthFramework.apk"
+cp "$SAMSUNG_PASS_DIR/prebuilt/authnr-proxy.dex" \
+   "$KANA_MODULE_DST/SamsungPass/authnr-proxy.dex"
 
 # Normalize permissions for every assembled module.
 for module_dir in "$MODULES_DIR"/*; do
     [ -d "$module_dir" ] || continue
     [ -f "$module_dir/module.prop" ] || continue
-    chmod 0755 "$module_dir/post-fs-data.sh" 2>/dev/null || true
-    chmod 0755 "$module_dir"/*-post-fs-data.sh 2>/dev/null || true
-    chmod 0755 "$module_dir"/samsungpass-patch-packages-xml.sh 2>/dev/null || true
-    chmod 0755 "$module_dir/service.sh" 2>/dev/null || true
-    chmod 0755 "$module_dir"/*-service.sh 2>/dev/null || true
-    chmod 0755 "$module_dir/kanateed" 2>/dev/null || true
-    chmod 0755 "$module_dir/vendor.kanatee.hardware.keymaster@3.0-service" 2>/dev/null || true
-    chmod 0644 "$module_dir"/*.so 2>/dev/null || true
-    chmod 0644 "$module_dir/AuthFramework.apk" 2>/dev/null || true
-    chmod 0644 "$module_dir/authnr-proxy.dex" 2>/dev/null || true
-    chmod 0644 "$module_dir/module.prop" 2>/dev/null || true
-    chmod 0644 "$module_dir/sepolicy.rule" 2>/dev/null || true
+
+    chmod 0755 "$module_dir/post-fs-data.sh" "$module_dir/service.sh" 2>/dev/null || true
+    for hook in "$module_dir"/*/*.sh; do
+        [ -f "$hook" ] && chmod 0755 "$hook"
+    done
+    chmod 0755 "$module_dir/KanaTEE/kanateed" \
+                "$module_dir/KanaTEE/vendor.kanatee.hardware.keymaster@3.0-service" \
+                2>/dev/null || true
+    chmod 0644 "$module_dir"/libs/*.so 2>/dev/null || true
+    chmod 0644 "$module_dir"/SamsungPass/*.apk \
+               "$module_dir"/SamsungPass/*.dex 2>/dev/null || true
+    chmod 0644 "$module_dir/module.prop" "$module_dir/sepolicy.rule" 2>/dev/null || true
 done
 
 echo "=== Built modules ==="
@@ -145,20 +145,19 @@ for module_dir in "$MODULES_DIR"/*; do
         cp -a /data/local/tmp/$module_id /data/adb/modules/$module_id
         rm -rf /data/local/tmp/$module_id
         chown -R root:root /data/adb/modules/$module_id
-        chmod 0755 /data/adb/modules/$module_id/post-fs-data.sh 2>/dev/null || true
-        chmod 0755 /data/adb/modules/$module_id/*-post-fs-data.sh 2>/dev/null || true
-        chmod 0755 /data/adb/modules/$module_id/samsungpass-patch-packages-xml.sh 2>/dev/null || true
-        chmod 0755 /data/adb/modules/$module_id/service.sh 2>/dev/null || true
-        chmod 0755 /data/adb/modules/$module_id/*-service.sh 2>/dev/null || true
-        for f in /data/adb/modules/$module_id/kanateed \
-                 /data/adb/modules/$module_id/vendor.kanatee.hardware.keymaster@3.0-service; do
-            [ -f \"\$f\" ] && chmod 0755 \"\$f\"
+        chmod 0755 /data/adb/modules/$module_id/post-fs-data.sh \
+                   /data/adb/modules/$module_id/service.sh 2>/dev/null || true
+        for hook in /data/adb/modules/$module_id/*/*.sh; do
+            [ -f \"\$hook\" ] && chmod 0755 \"\$hook\"
         done
-        chmod 0644 /data/adb/modules/$module_id/*.so 2>/dev/null || true
-        chmod 0644 /data/adb/modules/$module_id/AuthFramework.apk 2>/dev/null || true
-        chmod 0644 /data/adb/modules/$module_id/authnr-proxy.dex 2>/dev/null || true
-        chmod 0644 /data/adb/modules/$module_id/module.prop 2>/dev/null || true
-        chmod 0644 /data/adb/modules/$module_id/sepolicy.rule 2>/dev/null || true
+        chmod 0755 /data/adb/modules/$module_id/KanaTEE/kanateed \
+                   /data/adb/modules/$module_id/KanaTEE/vendor.kanatee.hardware.keymaster@3.0-service \
+                   2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/libs/*.so 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/SamsungPass/*.apk \
+                   /data/adb/modules/$module_id/SamsungPass/*.dex 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/module.prop \
+                   /data/adb/modules/$module_id/sepolicy.rule 2>/dev/null || true
     '"
 done
 

@@ -1,4 +1,0 @@
-# faced (face HIDL/daemon HAL) connects to kanateed's control socket for KanaTEE HAT.
-allow faced vendor_data_file dir { search open read getattr }
-allow faced vendor_data_file sock_file { getattr open read write ioctl }
-allow faced vendor_data_file unix_stream_socket connectto

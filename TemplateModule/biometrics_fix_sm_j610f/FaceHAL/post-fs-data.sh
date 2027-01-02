@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Mount the Rust face HAL over the stock /system face HAL shim.
-MODDIR=${0%/*}
+MODDIR="${1:-$(cd "${0%/*}/.." && pwd)}"
 LOG=/data/adb/face-error.log
 
 mount_system() {
@@ -16,6 +16,6 @@ mount_system() {
     fi
 }
 
-mount_system "$MODDIR/face.default.so" "/system/lib/hw/face.default.so"
-mount_system "$MODDIR/libsecfr_engine.so" "/system/lib/libsecfr_engine.so"
-mount_system "$MODDIR/libFaceService.so" "/system/lib/libFaceService.so"
+mount_system "$MODDIR/libs/face.default.so" "/system/lib/hw/face.default.so"
+mount_system "$MODDIR/libs/libsecfr_engine.so" "/system/lib/libsecfr_engine.so"
+mount_system "$MODDIR/libs/libFaceService.so" "/system/lib/libFaceService.so"

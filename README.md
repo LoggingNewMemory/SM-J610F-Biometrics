@@ -14,13 +14,25 @@ Author: **Kana Wesley Yamada**
 | `PIN/` | Android-facing PIN/Pattern/Password Gatekeeper HAL (`libgatekeeper_kana.so`) and Android hooks/SELinux rules |
 | `FingerprintHAL/` | Legacy fingerprint HAL in Rust (vendor `libbauthserver.so` sensor/TEE backend + KanaTEE HAT verification/re-signing) and Android integration |
 | `FaceHAL/` | Legacy face HAL in Rust (vendor `libFaceService.so`/patched `libsecfr_engine.so` backend + KanaTEE HAT verification/re-signing) and Android integration |
-| `TemplateModule/` | Base module template (`biometrics_fix_sm_j610f/module.prop`) used as the final flashable module identity |
+| `TemplateModule/` | Static module template: `module.prop`, root hooks, component hooks, and SELinux policy rules |
 | `patches/` | Historical legacy patch scripts not used by the current module build |
 
 The single flashable device module is `biometrics_fix_sm_j610f` (**Biometrics Fix
-SM-J610F**). Root `Build.sh` builds KanaTEE,
-PIN, and FingerprintHAL, then overlays the component binaries, Android hooks,
-and SELinux rules into `modules/biometrics_fix_sm_j610f/` (gitignored).
+SM-J610F**). Root `Build.sh` copies `TemplateModule/biometrics_fix_sm_j610f/`
+and adds compiled payloads into `modules/biometrics_fix_sm_j610f/` (gitignored):
+
+```text
+TemplateModule/biometrics_fix_sm_j610f/
+├── module.prop, post-fs-data.sh, service.sh, sepolicy.rule
+├── PIN/, FingerprintHAL/, FaceHAL/    # component hooks
+└── SamsungPass/                       # Samsung Pass hooks
+
+modules/biometrics_fix_sm_j610f/
+├── module.prop, post-fs-data.sh, service.sh, sepolicy.rule
+├── KanaTEE/    # kanateed and Keymaster service
+├── PIN/, FingerprintHAL/, FaceHAL/, SamsungPass/   # hooks + payload
+└── libs/       # all .so binaries
+```
 
 ## Build and flash
 

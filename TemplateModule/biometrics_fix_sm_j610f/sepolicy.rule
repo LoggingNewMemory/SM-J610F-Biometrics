@@ -1,0 +1,29 @@
+# KernelSU sepolicy rules for KanaTEE.
+# KernelSU syntax: allow <source> <target> <class> { permissions }
+# (SELinux type:class shorthand is not accepted by ksud's parser.)
+
+# ksu domain runs the module scripts and the standalone Keymaster service.
+allow ksu vendor_data_file dir { search write add_name remove_name open read getattr }
+allow ksu vendor_data_file file { create open read write getattr unlink }
+allow ksu vendor_data_file sock_file { create open read write getattr unlink }
+allow ksu self capability { dac_override chown fowner setgid }
+
+# Standalone KanaTEE Keymaster HIDL service (started from the module as root).
+allow ksu hal_keymaster_hwservice hwservice_manager { add find }
+allow ksu hwservicemanager binder { call transfer }
+allow ksu hwbinder binder { call transfer }
+
+# Gatekeeper HIDL service (PIN HAL) connects to kanateed's control socket.
+allow hal_gatekeeper_default vendor_data_file dir { search open read getattr }
+allow hal_gatekeeper_default vendor_data_file sock_file { getattr open read write ioctl }
+allow hal_gatekeeper_default vendor_data_file unix_stream_socket connectto
+
+# Fingerprint HIDL service connects to kanateed's control socket for KanaTEE HAT.
+allow hal_fingerprint_default vendor_data_file dir { search open read getattr }
+allow hal_fingerprint_default vendor_data_file sock_file { getattr open read write ioctl }
+allow hal_fingerprint_default vendor_data_file unix_stream_socket connectto
+
+# faced (face HIDL/daemon HAL) connects to kanateed's control socket for KanaTEE HAT.
+allow faced vendor_data_file dir { search open read getattr }
+allow faced vendor_data_file sock_file { getattr open read write ioctl }
+allow faced vendor_data_file unix_stream_socket connectto

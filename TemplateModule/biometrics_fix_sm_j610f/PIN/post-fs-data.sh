@@ -1,8 +1,8 @@
 #!/system/bin/sh
 # Bind-mount the PIN Gatekeeper HAL over the broken MDFPP module.
-MODDIR=${0%/*}
+MODDIR="${1:-$(cd "${0%/*}/.." && pwd)}"
 
-SRC="$MODDIR/libgatekeeper_kana.so"
+SRC="$MODDIR/libs/libgatekeeper_kana.so"
 DST="/vendor/lib/hw/gatekeeper.mdfpp.so"
 
 if [ -f "$SRC" ] && [ -e "$DST" ]; then

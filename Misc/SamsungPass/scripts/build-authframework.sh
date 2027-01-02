@@ -37,7 +37,9 @@ CERT_HEX="$(keytool -exportcert -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASS
     | openssl x509 -inform DER -outform DER 2>/dev/null \
     | od -An -tx1 -v | tr -d ' \n')"
 SIG2="$(printf %s "$CERT_HEX" | sha256sum | cut -d' ' -f1)"
-for script in "$ROOT/scripts/patch-packages-xml.sh" "$ROOT/android/samsungpass-post-fs-data.sh"; do
+PROJECT_ROOT="$(cd "$ROOT/../.." && pwd)"
+TEMPLATE_SPASS="$PROJECT_ROOT/TemplateModule/biometrics_fix_sm_j610f/SamsungPass"
+for script in "$TEMPLATE_SPASS/samsungpass-patch-packages-xml.sh" "$TEMPLATE_SPASS/post-fs-data.sh"; do
     python3 "$ROOT/scripts/sync-cert.py" "$script" "$CERT_HEX" "$SIG2"
 done
 
