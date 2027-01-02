@@ -19,5 +19,4 @@ cp "$TARGET/kanatee-keymaster-service" "$OUT/vendor.kanatee.hardware.keymaster@3
 chmod 0755 "$OUT/post-fs-data.sh" "$OUT/service.sh" "$OUT/kanateed" "$OUT/vendor.kanatee.hardware.keymaster@3.0-service"
 chmod 0644 "$OUT/module.prop" "$OUT/sepolicy.rule" "$OUT/libkeymaster_kana.so"
 
-echo "Module tree: $OUT"
-echo "Install: adb push \"$OUT\" /data/local/tmp/ && adb shell su -c 'rm -rf /data/adb/modules/kanatee && cp -r /data/local/tmp/kanatee-module /data/adb/modules/kanatee && chown -R root:root /data/adb/modules/kanatee'"
+echo "Core tree: $OUT (root Build.sh assembles the final flashable module)"

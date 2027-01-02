@@ -14,12 +14,13 @@ Author: **Kana Wesley Yamada**
 | `PIN/` | Android-facing PIN/Pattern/Password Gatekeeper HAL (`libgatekeeper_kana.so`) and Android hooks/SELinux rules |
 | `FingerprintHAL/` | Legacy fingerprint HAL in Rust (vendor `libbauthserver.so` sensor/TEE backend + KanaTEE HAT verification/re-signing) and Android integration |
 | `FaceHAL/` | Legacy face HAL in Rust (vendor `libFaceService.so`/patched `libsecfr_engine.so` backend + KanaTEE HAT verification/re-signing) and Android integration |
-| `TemplateModule/` | Optional future module templates (currently empty) |
+| `TemplateModule/` | Base module template (`biometrics_fix_sm_j610f/module.prop`) used as the final flashable module identity |
 | `patches/` | Historical legacy patch scripts not used by the current module build |
 
-The single flashable device module is `kanatee`. Root `Build.sh` builds KanaTEE,
+The single flashable device module is `biometrics_fix_sm_j610f` (**Biometrics Fix
+SM-J610F**). Root `Build.sh` builds KanaTEE,
 PIN, and FingerprintHAL, then overlays the component binaries, Android hooks,
-and SELinux rules into `modules/kanatee/` (gitignored).
+and SELinux rules into `modules/biometrics_fix_sm_j610f/` (gitignored).
 
 ## Build and flash
 
@@ -57,8 +58,8 @@ Workspace tests:
   re-signs auth tokens via `hat.resign`; the patched engine routes enrollment
   and authentication through the vendor interim-enroll path (no dead TEE HAT
   dependency), so FaceService stores and loads an interim template.
-- The legacy `biometrics_fix_sm_j610f` module and obsolete AOSP software
-  Keymaster bind-mount are retired; the old module was removed from the device.
+- The obsolete AOSP software Keymaster bind-mount and the old split `kanatee`
+  module id are retired; all fixes ship together under `biometrics_fix_sm_j610f`.
 
 ## Known limits
 

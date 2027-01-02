@@ -15,7 +15,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE_DIR="$ROOT/TemplateModule"
 MODULES_DIR="$ROOT/modules"
 KANA_MODULE_SRC="$ROOT/KanaTEE/dist/kanatee-module"
-KANA_MODULE_DST="$MODULES_DIR/kanatee"
+TARGET_MODULE_ID="biometrics_fix_sm_j610f"
+KANA_MODULE_DST="$MODULES_DIR/$TARGET_MODULE_ID"
 PIN_DIR="$ROOT/PIN"
 FINGERPRINT_DIR="$ROOT/FingerprintHAL"
 FACE_DIR="$ROOT/FaceHAL"
@@ -42,7 +43,12 @@ for template_dir in "$TEMPLATE_DIR"/*; do
     cp -a "$template_dir" "$MODULES_DIR/$(basename "$template_dir")"
 done
 
-cp -a "$KANA_MODULE_SRC" "$KANA_MODULE_DST"
+# Copy KanaTEE core files into the template module, keeping the template's
+# module.prop as the final module identity.
+for item in "$KANA_MODULE_SRC"/*; do
+    [ "$(basename "$item")" = "module.prop" ] && continue
+    cp -a "$item" "$KANA_MODULE_DST/"
+done
 
 # Overlay component-owned artifacts and Android hooks into the single module.
 cp "$PIN_DIR/dist/libgatekeeper_kana.so" "$KANA_MODULE_DST/libgatekeeper_kana.so"
@@ -108,6 +114,9 @@ if ! adb get-state 2>/dev/null | grep -qx 'device'; then
     echo "error: no adb device in 'device' state" >&2
     exit 1
 fi
+
+# Remove the old split module id superseded by the consolidated module.
+adb shell "su -c 'rm -rf /data/adb/modules/kanatee /data/adb/modules_update/kanatee'" >/dev/null 2>&1 || true
 
 for module_dir in "$MODULES_DIR"/*; do
     [ -d "$module_dir" ] || continue
