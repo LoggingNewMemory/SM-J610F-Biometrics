@@ -148,7 +148,9 @@ for module_dir in "$MODULES_DIR"/*; do
     adb shell "rm -rf /data/local/tmp/$module_id" >/dev/null
     adb push "$module_dir" "/data/local/tmp/$module_id" >/dev/null
     adb shell "su -c '
-        rm -rf /data/adb/modules/$module_id
+        set -e
+        mkdir -p /data/adb/modules
+        rm -rf /data/adb/modules/$module_id /data/adb/modules_update/$module_id
         cp -a /data/local/tmp/$module_id /data/adb/modules/$module_id
         rm -rf /data/local/tmp/$module_id
         chown -R root:root /data/adb/modules/$module_id

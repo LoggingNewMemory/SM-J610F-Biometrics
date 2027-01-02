@@ -26,4 +26,13 @@ done
 
 if [ "$mounted" -eq 0 ]; then
     echo "timapatch: libtlc_tima_pkm.so destination not found" >> "$LOG"
+    exit 0
+fi
+
+# On this ROM persist.sys.zygote.early=true starts zygote early enough that
+# system_server may map the stock libtlc_tima_pkm.so just before this
+# post-fs-data hook runs. Restart zygote once now so system_server re-opens the
+# patched library before boot completes.
+if [ "$(getprop init.svc.zygote)" = "running" ]; then
+    setprop ctl.restart zygote
 fi

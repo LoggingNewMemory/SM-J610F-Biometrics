@@ -67,8 +67,14 @@ services remain untouched.
 - `scripts/build-patched-lib.sh` — regenerates `prebuilt/libtlc_tima_pkm.so`
 
 The module's `TemplateModule/biometrics_fix_sm_j610f/TIMAPatch/post-fs-data.sh`
-bind-mounts the patched library over `/system/lib/libtlc_tima_pkm.so` before
-zygote/system_server start.
+bind-mounts the patched library over `/system/lib/libtlc_tima_pkm.so`.
+
+On this ROM `persist.sys.zygote.early=true` starts zygote early enough that
+`system_server` can map the stock library just before the module's
+`post-fs-data` hook runs. To avoid that race the hook restarts zygote once
+after mounting the library, so `system_server` reloads the patched copy before
+boot finishes. Verified on device: `service call pkm 1` now returns
+`TIMA_STATUS=0;` instead of `TIMA_STATUS=-1;MSG=kern_modified;`.
 
 ## Build
 
