@@ -82,9 +82,12 @@ impl HwAuthToken {
     pub fn unsigned_bytes(&self) -> [u8; TOKEN_LEN - TOKEN_HMAC_LEN] {
         let mut out = [0u8; TOKEN_LEN - TOKEN_HMAC_LEN];
         out[0] = self.version;
-        out[1..9].copy_from_slice(&self.challenge.to_be_bytes());
-        out[9..17].copy_from_slice(&self.user_id.to_be_bytes());
-        out[17..25].copy_from_slice(&self.authenticator_id.to_be_bytes());
+        // AOSP's legacy hw_auth_token_t conversion (hidlVec2AuthToken /
+        // authToken2HidlVec) treats challenge, user_id, and authenticator_id as
+        // native/little-endian fields, while type and timestamp are big-endian.
+        out[1..9].copy_from_slice(&self.challenge.to_le_bytes());
+        out[9..17].copy_from_slice(&self.user_id.to_le_bytes());
+        out[17..25].copy_from_slice(&self.authenticator_id.to_le_bytes());
         out[25..29].copy_from_slice(&self.authenticator_type.to_be_bytes());
         out[29..37].copy_from_slice(&self.timestamp.to_be_bytes());
         out
@@ -105,9 +108,9 @@ impl HwAuthToken {
         hmac.copy_from_slice(&bytes[37..69]);
         Ok(Self {
             version: bytes[0],
-            challenge: u64::from_be_bytes(bytes[1..9].try_into().unwrap()),
-            user_id: u64::from_be_bytes(bytes[9..17].try_into().unwrap()),
-            authenticator_id: u64::from_be_bytes(bytes[17..25].try_into().unwrap()),
+            challenge: u64::from_le_bytes(bytes[1..9].try_into().unwrap()),
+            user_id: u64::from_le_bytes(bytes[9..17].try_into().unwrap()),
+            authenticator_id: u64::from_le_bytes(bytes[17..25].try_into().unwrap()),
             authenticator_type: u32::from_be_bytes(bytes[25..29].try_into().unwrap()),
             timestamp: u64::from_be_bytes(bytes[29..37].try_into().unwrap()),
             hmac,

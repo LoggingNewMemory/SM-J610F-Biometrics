@@ -20,6 +20,7 @@ KANA_MODULE_DST="$MODULES_DIR/$TARGET_MODULE_ID"
 PIN_DIR="$ROOT/PIN"
 FINGERPRINT_DIR="$ROOT/FingerprintHAL"
 FACE_DIR="$ROOT/FaceHAL"
+SAMSUNG_PASS_DIR="$ROOT/Misc/SamsungPass"
 
 echo "=== Building KanaTEE module ==="
 "$ROOT/KanaTEE/scripts/package-module.sh"
@@ -67,6 +68,12 @@ cp "$FACE_DIR/android/prebuilt/libFaceService.so" "$KANA_MODULE_DST/libFaceServi
 cp "$FACE_DIR/android/face-post-fs-data.sh" "$KANA_MODULE_DST/face-post-fs-data.sh"
 cp "$FACE_DIR/android/face-service.sh" "$KANA_MODULE_DST/face-service.sh"
 
+cp "$SAMSUNG_PASS_DIR/prebuilt/AuthFramework.apk" "$KANA_MODULE_DST/AuthFramework.apk"
+cp "$SAMSUNG_PASS_DIR/prebuilt/authnr-proxy.dex" "$KANA_MODULE_DST/authnr-proxy.dex"
+cp "$SAMSUNG_PASS_DIR/android/samsungpass-post-fs-data.sh" "$KANA_MODULE_DST/samsungpass-post-fs-data.sh"
+cp "$SAMSUNG_PASS_DIR/android/samsungpass-service.sh" "$KANA_MODULE_DST/samsungpass-service.sh"
+cp "$SAMSUNG_PASS_DIR/scripts/patch-packages-xml.sh" "$KANA_MODULE_DST/samsungpass-patch-packages-xml.sh"
+
 {
     printf '\n'
     cat "$PIN_DIR/android/sepolicy.rule"
@@ -82,11 +89,14 @@ for module_dir in "$MODULES_DIR"/*; do
     [ -f "$module_dir/module.prop" ] || continue
     chmod 0755 "$module_dir/post-fs-data.sh" 2>/dev/null || true
     chmod 0755 "$module_dir"/*-post-fs-data.sh 2>/dev/null || true
+    chmod 0755 "$module_dir"/samsungpass-patch-packages-xml.sh 2>/dev/null || true
     chmod 0755 "$module_dir/service.sh" 2>/dev/null || true
     chmod 0755 "$module_dir"/*-service.sh 2>/dev/null || true
     chmod 0755 "$module_dir/kanateed" 2>/dev/null || true
     chmod 0755 "$module_dir/vendor.kanatee.hardware.keymaster@3.0-service" 2>/dev/null || true
     chmod 0644 "$module_dir"/*.so 2>/dev/null || true
+    chmod 0644 "$module_dir/AuthFramework.apk" 2>/dev/null || true
+    chmod 0644 "$module_dir/authnr-proxy.dex" 2>/dev/null || true
     chmod 0644 "$module_dir/module.prop" 2>/dev/null || true
     chmod 0644 "$module_dir/sepolicy.rule" 2>/dev/null || true
 done
@@ -137,6 +147,7 @@ for module_dir in "$MODULES_DIR"/*; do
         chown -R root:root /data/adb/modules/$module_id
         chmod 0755 /data/adb/modules/$module_id/post-fs-data.sh 2>/dev/null || true
         chmod 0755 /data/adb/modules/$module_id/*-post-fs-data.sh 2>/dev/null || true
+        chmod 0755 /data/adb/modules/$module_id/samsungpass-patch-packages-xml.sh 2>/dev/null || true
         chmod 0755 /data/adb/modules/$module_id/service.sh 2>/dev/null || true
         chmod 0755 /data/adb/modules/$module_id/*-service.sh 2>/dev/null || true
         for f in /data/adb/modules/$module_id/kanateed \
@@ -144,6 +155,8 @@ for module_dir in "$MODULES_DIR"/*; do
             [ -f \"\$f\" ] && chmod 0755 \"\$f\"
         done
         chmod 0644 /data/adb/modules/$module_id/*.so 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/AuthFramework.apk 2>/dev/null || true
+        chmod 0644 /data/adb/modules/$module_id/authnr-proxy.dex 2>/dev/null || true
         chmod 0644 /data/adb/modules/$module_id/module.prop 2>/dev/null || true
         chmod 0644 /data/adb/modules/$module_id/sepolicy.rule 2>/dev/null || true
     '"

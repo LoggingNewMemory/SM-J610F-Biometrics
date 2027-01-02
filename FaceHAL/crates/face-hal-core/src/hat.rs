@@ -19,9 +19,10 @@ pub trait HatAuthority: Send + Sync {
 /// Android `hw_auth_token_t`, shared byte-for-byte with Gatekeeper/Keymaster
 /// and KanaTEE (`kana-tee-core::hat::HwAuthToken`).
 ///
-/// All multi-byte fields are big-endian:
-/// `version:1 || challenge:8 || user_id:8 || authenticator_id:8 ||
-///  authenticator_type:4 || timestamp:8 || hmac:32`.
+/// Field layout: `version:1 || challenge:8 || user_id:8 ||
+/// authenticator_id:8 || authenticator_type:4 || timestamp:8 || hmac:32`.
+/// Like AOSP's `hidlVec2AuthToken`/`authToken2HidlVec`, challenge/user_id/
+/// authenticator_id are little-endian while type and timestamp are big-endian.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct HwAuthToken([u8; HW_AUTH_TOKEN_SIZE]);
@@ -50,15 +51,15 @@ impl HwAuthToken {
     }
 
     pub fn challenge(&self) -> u64 {
-        read_u64(&self.0, 1)
+        read_u64_le(&self.0, 1)
     }
 
     pub fn user_id(&self) -> u64 {
-        read_u64(&self.0, 9)
+        read_u64_le(&self.0, 9)
     }
 
     pub fn authenticator_id(&self) -> u64 {
-        read_u64(&self.0, 17)
+        read_u64_le(&self.0, 17)
     }
 
     pub fn authenticator_type(&self) -> u32 {
@@ -90,9 +91,9 @@ impl HwAuthToken {
         timestamp: u64,
     ) -> Self {
         let mut bytes = [0u8; HW_AUTH_TOKEN_SIZE];
-        bytes[1..9].copy_from_slice(&challenge.to_be_bytes());
-        bytes[9..17].copy_from_slice(&user_id.to_be_bytes());
-        bytes[17..25].copy_from_slice(&authenticator_id.to_be_bytes());
+        bytes[1..9].copy_from_slice(&challenge.to_le_bytes());
+        bytes[9..17].copy_from_slice(&user_id.to_le_bytes());
+        bytes[17..25].copy_from_slice(&authenticator_id.to_le_bytes());
         bytes[25..29].copy_from_slice(&authenticator_type.to_be_bytes());
         bytes[29..37].copy_from_slice(&timestamp.to_be_bytes());
         Self(bytes)
@@ -123,6 +124,10 @@ fn read_u64(bytes: &[u8; HW_AUTH_TOKEN_SIZE], offset: usize) -> u64 {
     u64::from_be_bytes(bytes[offset..offset + 8].try_into().expect("fixed offset"))
 }
 
+fn read_u64_le(bytes: &[u8; HW_AUTH_TOKEN_SIZE], offset: usize) -> u64 {
+    u64::from_le_bytes(bytes[offset..offset + 8].try_into().expect("fixed offset"))
+}
+
 impl fmt::Debug for HwAuthToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HwAuthToken")
@@ -142,7 +147,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn big_endian_layout_matches_kana_tee() {
+    fn mixed_endian_layout_matches_aosp_hidl_conversion() {
         let token = HwAuthToken::signed(
             0x0102_0304_0506_0708,
             0x1112_1314_1516_1718,
@@ -154,10 +159,10 @@ mod tests {
         let bytes = token.to_bytes();
         assert_eq!(bytes.len(), 69);
         assert_eq!(bytes[0], 0);
-        assert_eq!(&bytes[1..9], &[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(&bytes[1..9], &[8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(
             &bytes[9..17],
-            &[0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18]
+            &[0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11]
         );
         assert_eq!(&bytes[25..29], &[0, 0, 0, 2]);
         assert_eq!(&bytes[37..69], &[0xaa; 32]);
